@@ -15,7 +15,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import CONF_KIND, DOMAIN, KIND_HOT_WATER
 
 
 async def async_setup_entry(
@@ -24,6 +24,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Roomstat binary sensor entities."""
+    if entry.data.get(CONF_KIND) == KIND_HOT_WATER:
+        from .hotwater_controls import async_setup_hot_water_binary_sensors
+
+        await async_setup_hot_water_binary_sensors(hass, entry, async_add_entities)
+        return
     coordinator = hass.data[DOMAIN][entry.entry_id]
     entity = RoomstatSensorDegradedBinarySensor(coordinator, entry)
     coordinator.binary_sensor_entity = entity

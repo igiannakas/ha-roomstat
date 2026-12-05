@@ -123,6 +123,13 @@ COMMAND_REFRESH_MAX_WAIT_S: float = 60.0
 # next one (a valve answers 6-13 s after a command).
 COMMAND_REFRESH_MIN_AGE_S: float = 15.0
 
+# The Tado cloud shows a new hot water overlay 6-180 s after a command (median
+# 152 s, 2 Nov 2026).  The hot water controller waits this long before it takes
+# a state that does not show a switch-on as a miss (``HotWaterConfig.verify_s``),
+# and does not believe heat on the zone as someone else's this long after its
+# own command (``hotwater_controller.OUTSIDE_LAG_S``): one lag, one number.
+HW_STATE_LAG_S: float = 300.0
+
 # A TRV whose setpoint still differs from the last command this long after it
 # was sent did not take it (lost on the way, or a Tado schedule block ended
 # the override): the command is sent again.  This replaces blind periodic
@@ -143,6 +150,17 @@ RESEND_BACKOFF_MAX_S: float = 1800.0
 # A TRV command that takes longer than this has failed (it may still arrive;
 # the drift check above then sees it).
 TRV_COMMAND_TIMEOUT_S: float = 10.0
+
+# A hot water command (``tado.set_water_heater_timer``, ``water_heater.
+# set_operation_mode``) is waited for this long.  Home Assistant's Tado
+# integration sets the overlay and then awaits a full Tado refresh (several
+# cloud calls in a row) before the call returns, so a call can outlast the
+# rooms' 10 s although its overlay landed in the first second.  A call that
+# runs out of this time, or raises, after it was sent has an unknown outcome:
+# the zone's state, not the call, says whether it landed
+# (``hotwater_controller``).  Kept under the controller's own
+# ``RESULT_TIMEOUT_S`` (120 s) with the pacer's worst queue (about 25 s).
+HW_COMMAND_TIMEOUT_S: float = 60.0
 
 # The integral never covers more than this per cycle, so a pause (a sensor
 # gap, HA busy or restarting) cannot add a large step in one go.
@@ -943,3 +961,414 @@ class OutOfBandConfig:
     band_c: float = 0.5
     band_min: float = 30.0
     cold_band_min: float = 120.0
+
+
+# ---------------------------------------------------------------------------
+# Hot water control and boiler statistics (boiler.py, hotwater_*.py)
+# ---------------------------------------------------------------------------
+# Every number below comes from the recorded pipes of 4-5 Dec 2026 (flow and
+# return, 12:15 on the 4th to 14:15 on the 5th; ``tests/fixtures/
+# pipes_2026_12_04_05.json``), the boiler status template of 5 Dec 2026 and
+# the owner's meter readings.  Frozen: they are the controller's settings,
+# not its state.
+
+@dataclass(frozen=True)
+class BoilerObserverConfig:
+    """How the burner is read from the two pipe sensors (boiler.BurnerObserver).
+
+    The sensors report each 0.6 °C change, at most once every 20 s (about
+    20 s apart while the pipes move, a few 10 s apart), with a 10-minute
+    heartbeat; the observer keeps its own slopes over
+    ``slope_window_s`` (in °C per minute).  The first six numbers are the
+    boiler status template of 5 Dec 2026, rebuilt from the pipe physics: a
+    burning boiler keeps the flow well above the return (gap 4-26 °C)
+    whatever the flow does while it modulates, and once the flame goes out
+    the pump makes the two pipes converge within about a minute.
+
+    ignite_rate_c_per_min: a flame lights when the flow climbs at least this
+        fast over the window (ignitions climb 2.5-8 °C/min).
+    off_gap_c / off_fall_c_per_min: the flame is out when the gap is under
+        ``off_gap_c`` and the flow falls at least this fast (negative).
+    converged_gap_c / rising_c_per_min: or when the gap is under
+        ``converged_gap_c`` and the flow is not rising ``rising_c_per_min``.
+    cutout_peak_c / cutout_drop_c / cutout_gap_c: the fast flame-out
+        (``likely_cut_out``): the flow peaked at ``cutout_peak_c`` or more,
+        the next report is ``cutout_drop_c`` or more lower, and the gap is
+        under ``cutout_gap_c``.  Caught 40 of the 42 cut-outs of 4-5 Dec,
+        19-50 s after the peak; the boiler cuts out at about 69 °C (peaks
+        68.3-70.9).  At 02:55:35 on 5 Dec the flow touched 68.3 °C on a
+        modulation step ten minutes before the real cut-out, with a gap of
+        12 °C: the gap limit is what keeps that out.  On the 0.6 °C stream a
+        cut-out can be seen up to about 60 s after its peak (the evening of
+        5 Dec: 20 and 60 s, the flow holding within 0.6 °C of its peak for a
+        minute).  A burn is labelled a cut-out only when its flow reached
+        ``cutout_peak_c``.
+    underway_gap_c / underway_flow_c / underway_fall_c_per_min: at start-up
+        only (no state yet), a burn already under way: gap at least
+        ``underway_gap_c``, flow at least ``underway_flow_c`` and not
+        falling faster than this (negative).
+    call_end_overtake_c / call_end_window_s: how a burn ended.  Within
+        ``call_end_window_s`` of the flame-out the return overtook the flow
+        by ``call_end_overtake_c`` or more: the zone valves shut and the
+        pump overran through the bypass, so the call ended.  Otherwise, for
+        a flow that reached ``cutout_peak_c``, the boiler stopped itself (a
+        cut-out); below it the ending is not known.
+    relight_guard_s: a climb that starts within this long of the last
+        burn's peak is no flame once the return has overtaken the flow since
+        that peak (the call ended).  The pump's overrun then sloshes the
+        loop: 5 Dec 18:20:13 and 4 Dec 17:49:14, both 50 s after the peak of
+        a burn whose call ended, the flow climbed 2.7 and 3.3 °C/min with no
+        flame (the gap never past 5.6 °C, closed again within 100 s).  The
+        boiler waits 2.2-6.1 min after a stop (its manual); the shortest
+        recorded relight started 129 s after the previous peak (5 Dec
+        07:11:55), so 90 s leaves 40 s either side.  A flame keeps the flow
+        above the return, so a flame-out seen while the flame burns on is
+        never followed by the wait.
+    stale_s / plausible_min_c / plausible_max_c: the pipes are not read
+        when no report has come for ``stale_s`` (the heartbeat is 10
+        minutes), or a value is outside the plausible range.
+    decay_tau_s / decay_offset_c / decay_skip_s / decay_min_points: the
+        store temperature without a cylinder sensor.  In a pause of a hot
+        water call the pump keeps running and the flow decays towards the
+        water around the coil, flow = Tc + A·e^(-t/τ).  A fit over all 24
+        such pauses gives a shared τ of 190 s; the store is Tc +
+        ``decay_offset_c`` (±2 °C).  ``decay_skip_s``: the first 40 s after
+        the peak are the flame going out and the pipes mixing.  Against the
+        tap: 51.7-53.5 °C at the 14:05 cut-out (tap 53.3), 57.4-58.8 °C at
+        the end of a 75-minute window (tap 59.6).
+    condensing_return_c: a burn with the return under this is condensing.
+    """
+
+    ignite_rate_c_per_min: float = 2.25
+    slope_window_s: float = 60.0
+    off_gap_c: float = 3.0
+    off_fall_c_per_min: float = -1.0
+    converged_gap_c: float = 1.5
+    rising_c_per_min: float = 0.5
+    cutout_peak_c: float = 67.5
+    cutout_drop_c: float = 1.0
+    cutout_gap_c: float = 8.0
+    underway_gap_c: float = 5.0
+    underway_flow_c: float = 58.0
+    underway_fall_c_per_min: float = -1.5
+    call_end_overtake_c: float = 1.5
+    call_end_window_s: float = 120.0
+    relight_guard_s: float = 90.0
+    stale_s: float = 900.0
+    plausible_min_c: float = 5.0
+    plausible_max_c: float = 95.0
+    decay_tau_s: float = 190.0
+    decay_offset_c: float = 1.5
+    decay_skip_s: float = 40.0
+    decay_min_points: int = 4
+    condensing_return_c: float = 54.0
+
+
+@dataclass(frozen=True)
+class GasModelConfig:
+    """The gas estimate from the pipes, calibrated by meter readings.
+
+    Gas power while lit = clamp(``kw_per_k`` × (flow − return), ``min_kw``,
+    ``max_kw``) kW, integrated over each burn, with no start surcharge.
+    Measured on 5 Dec 2026 against the meter: the 10:45 window 3.85 kWh
+    (meter 3.9), the reheat from empty 8.1-8.4 (8.1), the 12:36 top-up
+    1.7-1.8 (1.95).  Gas is m³ × ``kwh_per_m3``.
+
+    Calibration: an interval between two meter readings counts when it is
+    at least ``calib_min_interval_s`` long and the model puts at least
+    ``calib_min_kwh`` in it; its ratio is measured ÷ model.  The scale
+    factor is the median of the last ``calib_window`` ratios, kept between
+    ``calib_min`` and ``calib_max``.  It scales the displayed gas figures,
+    never the control.  ``price_p_per_kwh`` prices the saving figures.
+    ``calib_min_coverage``: an interval counts only when the pipe sensors
+    were read for at least this share of it (a reading span from before the
+    install, or across an outage, would put the missing burns into the
+    ratio).  ``max_jump_m3``: a reading more than this above the previous
+    one is refused unless forced (a typing slip: the house uses 1-3 m³ a
+    day).
+    """
+
+    kw_per_k: float = 0.78
+    min_kw: float = 6.3
+    max_kw: float = 25.6
+    kwh_per_m3: float = 11.2
+    calib_min_interval_s: float = 21600.0
+    calib_min_kwh: float = 5.0
+    calib_window: int = 10
+    calib_min: float = 0.7
+    calib_max: float = 1.4
+    price_p_per_kwh: float = 6.84
+    calib_min_coverage: float = 0.9
+    max_jump_m3: float = 30.0
+
+
+@dataclass(frozen=True)
+class HotWaterConfig:
+    """The hot water controller's numbers (hotwater_*.py).
+
+    Anchors and runs:
+    anchors: the three daily runs (local time).  early_window_s: a run may
+        start up to this long before its anchor, on a room load.
+        join_burn_s / join_burn_min_firing_s: in the last 15 min before an
+        anchor, a room burn already firing for 2 min is joined.
+        skip_window_s / min_gap_s: no run if another reheat ended in the 90
+        min before the anchor, and no scheduled or buffer run within 90 min
+        of the last reheat.  flow_setting_c: the flow setting the stop
+        rules read (64 °C).
+
+    Stopping (``stop_mode``: adaptive, efficient, conservative or cut_out):
+    full_ignore_s / full_window_s / full_gap_c / full_rise_c_per_min: rule
+        S1, already full: in the first 6 min after the flame (ignored the
+        first 90 s) the flow is at the setting, rising 2 °C/min or more,
+        and the gap is 7.5 °C or less (10:45 on 5 Dec, a full cylinder: gap
+        5.1-6.4 with the flow climbing 3-4 °C/min; with room in the
+        cylinder the gap is 14-19 from minute 2).
+    efficient_margin_c / efficient_gap_c / conservative_gap_c /
+    efficient_hold_s: rule S2, the efficient point: flow at the setting plus
+        1.0 and gap 7.5 (6.5 conservative), both held 60 s.  Stops light
+        runs 4-6 min early; on the reheat from empty (58.5 min) it would
+        fire at 43.7 min.
+    heavy_first_burn_s: a first burn this long or longer is a heavy-use
+        run and goes on to the first cut-out (adaptive).
+    run_cap_s / no_flame_s / no_flame_retries: a run lasts 75 min at most
+        (the reheat from empty took 58.5 min plus about 1 to the flame);
+        no flame in 10 min is retried once.
+
+    Buffer runs (hot water switched on to absorb a room's cycling):
+    buffer_judge_s: success when the flame stays on this long (room-only
+        burns in cycling lasted 2.1-5.3 min, hot-water tails 2.0-3.3).
+        buffer_return_check_s / buffer_return_drop_c: success early when
+        the return is this much below the pre-attempt relight return
+        (cycling restarts were at 59.2-60.1 °C).  buffer_no_relight_s:
+        no relight in 8 min means the room's call ended.  buffer_lockout_s:
+        no buffer attempt for 30 min after a failure (owner, 5 Dec 2026).
+        A failed attempt costs almost nothing (the room was already making
+        the boiler cycle; the attempt adds one switch-on and one stop), a
+        heavy draw can empty the 177-litre cylinder within the hour, and
+        one attempt per heat-up episode already prevents ping-pong: the
+        lockout only stops repeats across back-to-back episodes.
+        buffer_room_stop_guard_s: a room that went from
+        heat to coast or stop in the last 3 min is not a trigger.
+
+    Weekly full cycle (owner's decision): full_cycle_weekday (0 Monday,
+        6 Sunday), full_cycle_anchor (index into ``anchors``: the 07:00
+        run), full_cycle_interval_days, full_cycle_pause_s (a
+        hot-water-only pause of 5.0 min means the store is at 59-60 °C),
+        full_cycle_cap_after_cutout_s (60 min after the first cut-out
+        counts as complete; the recorded windows complete 48-53 min after
+        it), full_cycle_timer_s (the Tado timer of a full cycle, 120 min),
+        full_cycle_overdue_grace_days (overdue after the interval plus
+        this, and the next run of any kind becomes the full cycle).
+
+    Away and vacation: away_runs (all, or reduced to one run every
+        away_interval_s), arrival_run, arrival_lead_s / arrival_min_age_s
+        (an arrival run when someone is due within 45 min and the last
+        reheat is over 4 h old), vacation_return_lead_s.
+
+    Timed mode (pipe sensors stale): a fixed 45-min run at each anchor
+        (timed_run_s) and a 100-min full cycle (timed_full_cycle_s).
+    Command and safety: a switch-on that fails is retried every
+        command_retry_s for command_retry_for_s, a stop every stop_retry_s
+        (the Tado timer is the backstop).  A scheduled run (an anchor, its
+        early and join starts, the timed anchor, the arrival and the
+        vacation's return) goes on trying every command_retry_slow_s after
+        that, until the next anchor less min_gap_s (never more than
+        scheduled_retry_max_s), so a Tado or network outage at 07:00 does
+        not cost the day's run.  A command the Tado zone does not show after
+        verify_s (HW_STATE_LAG_S, 5 min: the cloud shows a new overlay 6-180
+        s after it) is sent again, at most verify_max_resends times (a stop
+        only while the zone has shown heat since it was sent); after that
+        the run goes on and the warning says the zone never showed it.  A
+        call that timed out or raised after it was sent is waited for in
+        the same way, never retried on the minute pace (that pace is for a
+        call that could not be sent: the zone missing or unavailable).
+        switch_on_max_sends: the most switch-ons a run ever sends (the
+        first, two re-sends for a zone that does not show it, the no-flame
+        retry, and one more for a restart that cut a call short); then none
+        more, with a warning, and the run ends by its own rules or its
+        Tado timer.
+        owed_max_sends: a scheduled run whose switch-ons Tado did not take
+        (each call raised or timed out, and the zone was then reported
+        without heat after its answer, or unavailable) is owed: it keeps
+        trying, a minute apart for command_retry_for_s and then every
+        command_retry_slow_s, until its deadline.  77 bounds those tries per
+        anchor: the 5 of the first window plus 72 at the slow pace, which is
+        the longest deadline (scheduled_retry_max_s, 6 h) and no more.  Each
+        try is one timed Tado switch-on (75 min at most), and none is sent
+        while the zone shows heat.
+        flame_confirm_s: a flame confirms a switch-on (when no zone Roomstat
+        knows of calls) only if it lit within 5 min of a send: the boiler
+        answers a hot water call in about 1 min (design section 3.6), plus
+        up to 3.0 min of anti-cycling wait after a burn (room-only pauses
+        2.2-3.0 min, design section 3.1) and a minute for Tado to reach
+        the zone.  A burn later in the wait is someone else's call (the
+        hall thermostat, which Roomstat does not watch unless it is set
+        as the extra zone).
+        satisfied_max_age_s: a run whose switch-on the zone showed and
+        that saw no flame is "satisfied" (the cylinder's own thermostat
+        did not ask for heat) only if the last completed run was a
+        completed weekly full cycle (the store at 59-60 °C) that ended at
+        most this long ago: 9 h, one anchor interval (7 h) plus the early
+        window (1 h) and a late start's margin, and never right after
+        another satisfied run.  The cylinder's thermostat is set at 60-65
+        °C and an ordinary run stops at about 53-55 °C, so after one the
+        cylinder always asks: a run with no flame then is the boiler's
+        (fifth review MINOR 3).
+        watchdog_s: no step for 10 min is a stalled controller (with a run on
+        it also hands the zone back); no_heat_repair_s: no reheat for 12 h;
+        standing_loss_c_per_h: a store at about 54 °C loses about 8 °C a
+        day unused.
+
+    stored_kwh_upper: the heat a first burn of m minutes put in, from the
+        last m minutes of the reheat from empty on 5 Dec 13:00 (upper bound,
+        the gap curve; kWh against minutes).  stored_kwh_lower_factor: the
+        temperature-basis lower bound is about 0.55 times these.
+    baseline_tail_kwh / baseline_tail_credit_kwh: the saving figures
+        compare with the old schedule's three 75-min windows.  A window's
+        cycling tail burned 2.5 kWh of gas (mean of 4-5 Dec, range
+        2.0-3.5); about 1.1 kWh of it is heat the tail stored, which the
+        next run must now supply.
+    """
+
+    anchors: tuple[str, str, str] = ("07:00", "14:00", "21:00")
+    early_window_s: float = 3600.0
+    join_burn_s: float = 900.0
+    join_burn_min_firing_s: float = 120.0
+    skip_window_s: float = 5400.0
+    min_gap_s: float = 5400.0
+    flow_setting_c: float = 64.0
+    stop_mode: str = "adaptive"
+    full_ignore_s: float = 90.0
+    full_window_s: float = 360.0
+    full_gap_c: float = 7.5
+    full_rise_c_per_min: float = 2.0
+    efficient_margin_c: float = 1.0
+    efficient_gap_c: float = 7.5
+    conservative_gap_c: float = 6.5
+    efficient_hold_s: float = 60.0
+    heavy_first_burn_s: float = 1800.0
+    run_cap_s: float = 4500.0
+    no_flame_s: float = 600.0
+    no_flame_retries: int = 1
+    buffer_enabled: bool = True
+    buffer_judge_s: float = 360.0
+    buffer_return_check_s: float = 180.0
+    buffer_return_drop_c: float = 4.0
+    buffer_no_relight_s: float = 480.0
+    buffer_lockout_s: float = 1800.0
+    buffer_room_stop_guard_s: float = 180.0
+    full_cycle_weekday: int = 6
+    full_cycle_anchor: int = 0
+    full_cycle_interval_days: int = 7
+    full_cycle_pause_s: float = 300.0
+    full_cycle_cap_after_cutout_s: float = 3600.0
+    full_cycle_timer_s: float = 7200.0
+    full_cycle_overdue_grace_days: int = 2
+    away_runs: str = "all"
+    away_interval_s: float = 43200.0
+    arrival_run: bool = True
+    arrival_lead_s: float = 2700.0
+    arrival_min_age_s: float = 14400.0
+    vacation_return_lead_s: float = 7200.0
+    timed_run_s: float = 2700.0
+    timed_full_cycle_s: float = 6000.0
+    command_retry_s: float = 60.0
+    command_retry_for_s: float = 300.0
+    command_retry_slow_s: float = 300.0
+    scheduled_retry_max_s: float = 21600.0
+    verify_s: float = HW_STATE_LAG_S
+    verify_max_resends: int = 2
+    switch_on_max_sends: int = 5
+    owed_max_sends: int = 77
+    flame_confirm_s: float = 300.0
+    satisfied_max_age_s: float = 32400.0
+    stop_retry_s: float = 30.0
+    watchdog_s: float = 600.0
+    no_heat_repair_s: float = 43200.0
+    standing_loss_c_per_h: float = 0.35
+    stored_kwh_upper: tuple[tuple[float, float], ...] = (
+        (0, 0.0), (5, 0.36), (10, 0.75), (15, 1.17), (20, 1.60),
+        (25, 2.08), (30, 2.63), (40, 4.02), (58.5, 7.60),
+    )
+    stored_kwh_lower_factor: float = 0.55
+    baseline_tail_kwh: float = 2.5
+    baseline_tail_credit_kwh: float = 1.1
+
+
+@dataclass(frozen=True)
+class BoilerStatsConfig:
+    """The boiler statistics' numbers (boiler_stats.py), apart from the gas model.
+
+    Burns: ``segment_s`` is the step a burn is cut into to be classed by
+    load and by return temperature and integrated for gas (10 s: a burn is
+    2-30 min); ``max_step_s``: a sample step longer than this is a gap, not
+    integrated (the observer calls a silence of 15 min stale); degree days
+    are max(0, ``degree_day_base_c`` - outdoor) x time, the UK base 15.5 °C.
+
+    Overlay events (the owner's second ask, design section 5.3): a burn
+    belongs to a room's event when it starts at most ``burn_lead_s`` before
+    the event (the flame comes about a minute after the call, and the first
+    flame is back-dated) and before the event's end; the event is overlaid
+    when hot water was on for ``overlay_min_hot_water_s`` (5 min) of it;
+    ``ended_by_wait_s``: a burn's ending is known 120 s after its peak, an
+    event waits this long for it.  The baseline is the median of the room's
+    last ``baseline_events`` stand-alone heat-ups whose starting deficit
+    was within ``baseline_deficit_tol_c`` of this one, needing
+    ``baseline_min_events`` of them, else the 5 Dec 2026 06:00 living room
+    reference.  ``target_reached_c`` / ``minutes_to_target_cap_min``: the
+    landing is the time until the room is within 0.1 °C of the target,
+    watched for at most 240 min.  Verdicts: helped when cut-outs are at most
+    ``helped_cut_out_frac`` of the baseline (and fewer), or condensing is up
+    ``helped_condensing_pts`` with no more cut-outs; worse on more cut-outs
+    or a landing ``worse_late_min`` later; a buffer attempt (which has no
+    heat-up of its own) is judged against the baseline's cut-outs per call
+    hour and needs ``buffer_min_call_s`` of call to say anything.
+
+    The estimate of what the overlay saved: each start avoided costs between
+    ``kwh_per_start_low`` and ``kwh_per_start_high`` (unsettled: hypothesis
+    C1), and each condensing burner minute gained is worth
+    ``condensing_kwh_per_min`` x ``condensing_gain`` (about 8 points of
+    efficiency at 0.11 kWh a minute).
+
+    The saving against the old schedule (design 5.5): a stop on the first
+    burn's already-full or efficient rule saves ``s1_saving_kwh`` (0.2-0.35
+    per full-cylinder run, 10:45 and 14:02) or ``s2_saving_kwh`` (0.33-0.70
+    for the efficient point), the gas after it that the cut-out would have
+    burned.  ``run_gas_tail_s``: a run's gas is counted this long after its
+    stop (the valve closes within a minute or two; the flame stays lit).
+
+    Retention (the Store): burn records ``keep_burns_days``, daily
+    summaries ``keep_days``, overlay events ``keep_events``, hot water runs
+    ``keep_runs_days``, the gas ledger ``keep_ledger_days`` (a reading span
+    needs it for its model; 35 days covers a monthly reading), the call log
+    ``keep_calls_h``.
+    """
+
+    segment_s: float = 10.0
+    max_step_s: float = 900.0
+    degree_day_base_c: float = 15.5
+    burn_lead_s: float = 120.0
+    ended_by_wait_s: float = 180.0
+    overlay_min_hot_water_s: float = 300.0
+    baseline_events: int = 5
+    baseline_min_events: int = 3
+    baseline_deficit_tol_c: float = 0.5
+    target_reached_c: float = 0.1
+    minutes_to_target_cap_min: float = 240.0
+    helped_cut_out_frac: float = 0.5
+    helped_condensing_pts: float = 0.10
+    worse_late_min: float = 15.0
+    buffer_min_call_s: float = 120.0
+    kwh_per_start_low: float = 0.0
+    kwh_per_start_high: float = 0.1
+    condensing_kwh_per_min: float = 0.11
+    condensing_gain: float = 0.08
+    s1_saving_kwh: float = 0.275
+    s2_saving_kwh: float = 0.5
+    run_gas_tail_s: float = 120.0
+    keep_burns_days: int = 7
+    keep_days: int = 400
+    keep_events: int = 200
+    keep_runs_days: int = 60
+    keep_ledger_days: int = 35
+    keep_calls_h: float = 48.0

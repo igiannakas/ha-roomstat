@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Roomstat",
+        "description": "Add a room (one Tado radiator thermostat) or the hot water controller (one for the whole house).",
+        "menu_options": {
+          "room": "Room",
+          "hot_water": "Hot water"
+        }
+      },
+      "room": {
+        "title": "Roomstat",
         "description": "One entry controls exactly one Tado radiator thermostat (TRV). If a room has several radiators, add one entry per TRV and point them all at the same room temperature sensor.",
         "data": {
           "source_entity_id": "Tado radiator thermostat (TRV)",
@@ -14,6 +22,30 @@
           "external_temperature_entity_id": "A temperature sensor placed in the room, away from the radiator. Use the same sensor for every entry belonging to that room.",
           "name": "Name of the proxy thermostat. Pick a descriptive name per radiator, for example \"Lounge Window\" and \"Lounge Wall\", so you can find the entities again in automations."
         }
+      },
+      "hot_water": {
+        "title": "Roomstat hot water",
+        "description": "Choose the Tado hot water zone and the two boiler pipe sensors. Everything else starts at its default and is changed afterwards in the options.",
+        "data": {
+          "hw_water_heater_entity_id": "Tado hot water",
+          "hw_flow_entity_id": "Boiler flow temperature",
+          "hw_return_entity_id": "Boiler return temperature",
+          "hw_presence_entity_id": "Someone home",
+          "hw_arrival_entity_id": "Expected arrival",
+          "hw_close_entity_id": "Someone close to home",
+          "hw_outdoor_entity_id": "Outdoor temperature",
+          "hw_gas_meter_entity_id": "Gas meter reading"
+        },
+        "data_description": {
+          "hw_water_heater_entity_id": "The water heater entity of the Tado hot water zone. Roomstat switches it on with a timer and hands it back to Tado's schedule (which is set to Off) to end a run.",
+          "hw_flow_entity_id": "The temperature sensor on the boiler's flow pipe. With the return sensor it shows when the burner is lit and how full the cylinder is. It expects the real water temperature, as the boiler device publishes it.",
+          "hw_return_entity_id": "The temperature sensor on the boiler's return pipe.",
+          "hw_presence_entity_id": "On while someone is home. Without it the house is always counted as home, so away mode and the arrival run are not used.",
+          "hw_arrival_entity_id": "A timestamp sensor with the first expected arrival, such as Home ETA's expected home. Used for the arrival run and the return from a vacation.",
+          "hw_close_entity_id": "On while someone is home or close, such as Home ETA's someone close to home.",
+          "hw_outdoor_entity_id": "Used for the degree days in the boiler statistics only.",
+          "hw_gas_meter_entity_id": "An input number (or sensor) holding the gas meter in cubic metres. Each new reading calibrates the gas estimate. Readings can also be added with the add gas meter reading service."
+        }
       }
     },
     "error": {
@@ -21,10 +53,17 @@
       "not_a_climate_entity": "Please select a climate entity.",
       "temp_entity_not_found": "External temperature sensor not found.",
       "temp_not_a_sensor": "Please select a sensor entity as the external temperature sensor.",
-      "temp_not_temperature": "Please select a temperature sensor (device_class: temperature)."
+      "temp_not_temperature": "Please select a temperature sensor (device_class: temperature).",
+      "hw_entity_required": "This entity is needed.",
+      "hw_flow_return_same": "The flow and return sensors must be different sensors.",
+      "hw_anchors_too_close": "The three daily runs must be at least 3 hours apart.",
+      "hw_anchor_invalid": "Enter a time of day.",
+      "hw_extra_zone_incomplete": "The extra zone needs both its heating sensor and its circuit select, or neither.",
+      "hw_out_of_range": "This value is outside its allowed range."
     },
     "abort": {
-      "already_configured": "This radiator thermostat (TRV) is already used by another entry. Each TRV can only be controlled by one proxy."
+      "already_configured": "This radiator thermostat (TRV) is already used by another entry. Each TRV can only be controlled by one proxy.",
+      "hot_water_exists": "Hot water is already set up. There is one hot water controller for the house; change it in its options."
     }
   },
   "options": {
@@ -221,12 +260,144 @@
             }
           }
         }
+      },
+      "hot_water": {
+        "title": "Roomstat hot water",
+        "description": "Settings of the hot water controller. Changing them reloads it.",
+        "sections": {
+          "entities": {
+            "name": "Entities",
+            "description": "What hot water reads and commands. The water heater and the two pipe sensors are needed.",
+            "data": {
+              "hw_water_heater_entity_id": "Tado hot water",
+              "hw_flow_entity_id": "Boiler flow temperature",
+              "hw_return_entity_id": "Boiler return temperature",
+              "hw_presence_entity_id": "Someone home",
+              "hw_arrival_entity_id": "Expected arrival",
+              "hw_close_entity_id": "Someone close to home",
+              "hw_outdoor_entity_id": "Outdoor temperature",
+              "hw_gas_meter_entity_id": "Gas meter reading",
+              "hw_extra_zone_heating_entity_id": "Extra zone: heating sensor",
+              "hw_extra_zone_circuit_entity_id": "Extra zone: circuit select"
+            },
+            "data_description": {
+              "hw_water_heater_entity_id": "The water heater entity of the Tado hot water zone. Roomstat switches it on with a timer and hands it back to Tado's schedule (which is set to Off) to end a run.",
+              "hw_flow_entity_id": "The temperature sensor on the boiler's flow pipe. With the return sensor it shows when the burner is lit and how full the cylinder is. It expects the real water temperature, as the boiler device publishes it.",
+              "hw_return_entity_id": "The temperature sensor on the boiler's return pipe.",
+              "hw_presence_entity_id": "On while someone is home. Without it the house is always counted as home, so away mode and the arrival run are not used.",
+              "hw_arrival_entity_id": "A timestamp sensor with the first expected arrival, such as Home ETA's expected home. Used for the arrival run and the return from a vacation.",
+              "hw_close_entity_id": "On while someone is home or close, such as Home ETA's someone close to home.",
+              "hw_outdoor_entity_id": "Used for the degree days in the boiler statistics only.",
+              "hw_gas_meter_entity_id": "An input number (or sensor) holding the gas meter in cubic metres. Each new reading calibrates the gas estimate. Readings can also be added with the add gas meter reading service.",
+              "hw_extra_zone_heating_entity_id": "The heating percentage sensor of a heating zone that is not a Roomstat room and can call the boiler, such as the master bathroom or a hall thermostat. Set it to any other thermostat that can call the boiler: while it calls, Roomstat knows the boiler may be firing for it, so it does not take that flame as proof that a hot water switch-on landed, and it does not count that zone's burns as hot water. It counts as calling while above 0. Needs the circuit select below.",
+              "hw_extra_zone_circuit_entity_id": "The select that says which circuit that zone heats. The zone counts as calling only while it is not set to no heating circuit."
+            }
+          },
+          "schedule": {
+            "name": "Schedule",
+            "description": "The three daily runs and how early or late they may start.",
+            "data": {
+              "hw_anchor_1": "First run",
+              "hw_anchor_2": "Second run",
+              "hw_anchor_3": "Third run",
+              "hw_early_window_min": "Early start window",
+              "hw_skip_window_min": "Skip window"
+            },
+            "data_description": {
+              "hw_anchor_1": "When the first daily run is due. A run never starts later than this, except one Home Assistant missed, which starts late if it is at most 30 minutes late.",
+              "hw_anchor_2": "When the second daily run is due. The three runs must be at least 3 hours apart.",
+              "hw_anchor_3": "When the third daily run is due. The three runs must be at least 3 hours apart, counting from the last to the first of the next day.",
+              "hw_early_window_min": "A run may start up to this long before its time, when a room's heating is already making the boiler cycle and the hot water can share the burn. 0 starts only at the set time.",
+              "hw_skip_window_min": "No run is due when another reheat ended within this time before it: the cylinder is already hot. 0 never skips."
+            }
+          },
+          "stopping": {
+            "name": "Stopping a run",
+            "description": "When a run is ended and handed back to Tado.",
+            "data": {
+              "hw_stop_mode": "Stop mode",
+              "hw_heavy_first_burn_min": "Heavy use after",
+              "hw_flow_setting_c": "Boiler flow setting"
+            },
+            "data_description": {
+              "hw_stop_mode": "Adaptive stops a light run early (the cylinder was nearly full, or the burn reached the efficient point) and lets a heavy run go on to the boiler's first cut-out. Efficient always stops at the efficient point. Conservative stops later than efficient. Cut out always runs to the first cut-out.",
+              "hw_heavy_first_burn_min": "A first burn at least this long is a heavy-use run: in adaptive mode it goes on to the first cut-out.",
+              "hw_flow_setting_c": "The boiler's flow temperature setting. The stop rules read the flow against it, so set it to what the boiler is set to."
+            }
+          },
+          "full_cycle": {
+            "name": "Weekly full cycle",
+            "description": "A longer run to 59-60 degrees once a week, as guidance for stored hot water advises.",
+            "data": {
+              "hw_full_cycle_weekday": "Day",
+              "hw_full_cycle_anchor": "Run",
+              "hw_full_cycle_interval_days": "Interval"
+            },
+            "data_description": {
+              "hw_full_cycle_weekday": "The day the full cycle is due, on the run chosen below.",
+              "hw_full_cycle_anchor": "Which of the three daily runs becomes the full cycle on that day: 1, 2 or 3.",
+              "hw_full_cycle_interval_days": "Days between full cycles. One that is missed or interrupted stays pending, and one overdue by two days takes the next run of any kind."
+            }
+          },
+          "buffer": {
+            "name": "Buffer runs",
+            "description": "Hot water switched on to absorb a room's heating when the boiler would otherwise cycle.",
+            "data": {
+              "hw_buffer": "Buffer runs",
+              "hw_buffer_lockout_min": "Lockout after a failed attempt"
+            },
+            "data_description": {
+              "hw_buffer": "Switch hot water on at a room's cut-out so the boiler keeps burning instead of cycling. A failed attempt costs almost nothing.",
+              "hw_buffer_lockout_min": "No new buffer attempt for this long after one fails."
+            }
+          },
+          "away": {
+            "name": "Away",
+            "description": "What happens while the house is empty, and on a vacation.",
+            "data": {
+              "hw_away_runs": "Runs while away",
+              "hw_arrival_run": "Arrival run"
+            },
+            "data_description": {
+              "hw_away_runs": "All keeps every daily run while nobody is home. Reduced runs once every 12 hours.",
+              "hw_arrival_run": "Heat the water before someone arrives home: when someone is due within 45 minutes or is close, and the last reheat is more than 4 hours old."
+            }
+          },
+          "gas": {
+            "name": "Gas",
+            "description": "How gas is counted and priced in the boiler statistics.",
+            "data": {
+              "hw_gas_kwh_per_m3": "Energy per cubic metre",
+              "hw_price_p_per_kwh": "Gas price"
+            },
+            "data_description": {
+              "hw_gas_kwh_per_m3": "The calorific value on the gas bill, in kWh per cubic metre. A reading span includes cooking on a gas hob, which the calibration takes as part of the house's use, so it needs at least 6 hours and 5 kWh of boiler gas to count.",
+              "hw_price_p_per_kwh": "Pence per kWh, to price the saving figures."
+            }
+          },
+          "fallback": {
+            "name": "When the pipe sensors fail",
+            "description": "Hot water falls back to fixed timed runs while the pipe sensors report nothing.",
+            "data": {
+              "hw_timed_run_min": "Timed run length"
+            },
+            "data_description": {
+              "hw_timed_run_min": "How long a run lasts at each daily time while the pipe sensors are stale (a full cycle then lasts 100 minutes). Roomstat then cannot see the burner, so it stops the run on this timer."
+            }
+          }
+        }
       }
     },
     "error": {
       "temp_entity_not_found": "External temperature sensor not found.",
       "temp_not_temperature": "Please select a temperature sensor (device_class: temperature).",
-      "lookahead_needs_heating_power": "Pick the valve's heating power sensor: the look-ahead learns from it."
+      "lookahead_needs_heating_power": "Pick the valve's heating power sensor: the look-ahead learns from it.",
+      "hw_entity_required": "This entity is needed.",
+      "hw_flow_return_same": "The flow and return sensors must be different sensors.",
+      "hw_anchors_too_close": "The three daily runs must be at least 3 hours apart.",
+      "hw_anchor_invalid": "Enter a time of day.",
+      "hw_extra_zone_incomplete": "The extra zone needs both its heating sensor and its circuit select, or neither.",
+      "hw_out_of_range": "This value is outside its allowed range."
     },
     "abort": {
       "trv_in_use": "That thermostat is already used by another Roomstat room."
@@ -238,6 +409,31 @@
         "off": "Off",
         "shadow": "Shadow: log only, the room stays at Away",
         "on": "On: the room heats to it while nobody is home"
+      }
+    },
+    "hw_stop_mode": {
+      "options": {
+        "adaptive": "Adaptive: stop light runs early, heavy runs at the first cut-out",
+        "efficient": "Efficient: stop at the efficient point",
+        "conservative": "Conservative: stop a little later than efficient",
+        "cut_out": "Cut out: always run to the first cut-out"
+      }
+    },
+    "hw_weekday": {
+      "options": {
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "fri": "Friday",
+        "sat": "Saturday",
+        "sun": "Sunday"
+      }
+    },
+    "hw_away_runs": {
+      "options": {
+        "all": "All daily runs",
+        "reduced": "Reduced: one run every 12 hours"
       }
     }
   },
@@ -353,6 +549,125 @@
       },
       "preheat_recovery": {
         "name": "30-minute recovery"
+      },
+      "state": {
+        "name": "State",
+        "state": {
+          "off": "Off",
+          "vacation": "Vacation",
+          "idle": "Idle",
+          "calling": "Switching on",
+          "heating": "Heating",
+          "buffer_trial": "Buffer attempt",
+          "full_cycle": "Full cycle",
+          "timed": "Timed run",
+          "tado_off": "Off in the Tado app"
+        }
+      },
+      "next_run": {
+        "name": "Next run"
+      },
+      "last_reheat": {
+        "name": "Last reheat"
+      },
+      "last_full_cycle": {
+        "name": "Last full cycle"
+      },
+      "store_estimate": {
+        "name": "Store estimate"
+      },
+      "last_first_burn": {
+        "name": "Last first burn"
+      },
+      "gas_saving_today": {
+        "name": "Gas saving today"
+      },
+      "status": {
+        "name": "Status",
+        "state": {
+          "firing": "Firing",
+          "paused": "Paused",
+          "starting": "Starting",
+          "idle": "Idle"
+        }
+      },
+      "starts_today": {
+        "name": "Starts today"
+      },
+      "cut_outs_today": {
+        "name": "Cut-outs today"
+      },
+      "gas_today": {
+        "name": "Gas today"
+      },
+      "condensing_share_today": {
+        "name": "Condensing share today"
+      },
+      "longest_burn_today": {
+        "name": "Longest burn today"
+      },
+      "last_burn": {
+        "name": "Last burn"
+      },
+      "last_call_to_flame": {
+        "name": "Last call to flame"
+      },
+      "last_pause": {
+        "name": "Last pause"
+      },
+      "hot_water_shared_share_today": {
+        "name": "Hot water shared share today"
+      },
+      "overlay_last": {
+        "name": "Overlay last"
+      },
+      "overlay_cut_outs_avoided": {
+        "name": "Overlay cut-outs avoided"
+      },
+      "overlay_starts_avoided": {
+        "name": "Overlay starts avoided"
+      },
+      "overlay_kwh_saved": {
+        "name": "Overlay kWh saved"
+      },
+      "gas_meter": {
+        "name": "Meter"
+      },
+      "gas_measured_last_interval": {
+        "name": "Measured last interval"
+      },
+      "gas_estimate_factor": {
+        "name": "Estimate factor"
+      },
+      "degree_days_today": {
+        "name": "Degree days today"
+      },
+      "gas_room_today": {
+        "name": "Gas room today"
+      },
+      "burn_room_condensing_today": {
+        "name": "Burn room condensing today"
+      },
+      "burn_room_non_condensing_today": {
+        "name": "Burn room non-condensing today"
+      },
+      "gas_hot_water_today": {
+        "name": "Gas hot water today"
+      },
+      "burn_hot_water_condensing_today": {
+        "name": "Burn hot water condensing today"
+      },
+      "burn_hot_water_non_condensing_today": {
+        "name": "Burn hot water non-condensing today"
+      },
+      "gas_joint_today": {
+        "name": "Gas joint today"
+      },
+      "burn_joint_condensing_today": {
+        "name": "Burn joint condensing today"
+      },
+      "burn_joint_non_condensing_today": {
+        "name": "Burn joint non-condensing today"
       }
     },
     "button": {
@@ -361,6 +676,12 @@
       },
       "reset_autotune": {
         "name": "Reset auto-tune"
+      },
+      "now": {
+        "name": "Now"
+      },
+      "full_cycle_now": {
+        "name": "Full cycle now"
       }
     },
     "binary_sensor": {
@@ -369,6 +690,12 @@
       },
       "out_of_band": {
         "name": "Out of band"
+      },
+      "calling": {
+        "name": "Calling"
+      },
+      "problem": {
+        "name": "Problem"
       }
     }
   },
@@ -378,6 +705,15 @@
     },
     "no_schedule": {
       "message": "No schedule helper is configured for this thermostat."
+    },
+    "hw_not_set_up": {
+      "message": "The hot water controller is not set up."
+    },
+    "hw_run_refused": {
+      "message": "Hot water run not started: {reason}"
+    },
+    "hw_reading_rejected": {
+      "message": "The gas meter reading was not recorded: {reason}"
     }
   },
   "issues": {
@@ -438,6 +774,136 @@
     "entity_unavailable": {
       "title": "{room}: no reading from {entity_id}",
       "description": "The Roomstat room **{room}** has had no usable reading from its room sensor `{entity_id}` for {minutes} minutes. The room isn't regulated meanwhile: the radiator keeps its last setting.\n\nCheck the sensor (power, battery, network). This repair disappears by itself once the sensor reports again."
+    },
+    "hw_entity_missing": {
+      "title": "Hot water: {entity_id} no longer exists",
+      "fix_flow": {
+        "step": {
+          "replace": {
+            "title": "Replace {entity_id}",
+            "description": "The Roomstat hot water controller uses `{entity_id}`, but Home Assistant no longer has it. It was probably deleted or renamed.\n\nPick the entity to use instead. An optional setting can be left empty to stop using it. The hot water controller then reloads with the new setting.",
+            "data": {
+              "hw_water_heater_entity_id": "Tado hot water",
+              "hw_flow_entity_id": "Boiler flow temperature",
+              "hw_return_entity_id": "Boiler return temperature",
+              "hw_presence_entity_id": "Someone home",
+              "hw_arrival_entity_id": "Expected arrival",
+              "hw_close_entity_id": "Someone close to home",
+              "hw_outdoor_entity_id": "Outdoor temperature",
+              "hw_gas_meter_entity_id": "Gas meter reading",
+              "hw_extra_zone_1_heating_entity_id": "Extra zone 1 heating",
+              "hw_extra_zone_1_circuit_entity_id": "Extra zone 1 circuit",
+              "hw_extra_zone_2_heating_entity_id": "Extra zone 2 heating",
+              "hw_extra_zone_2_circuit_entity_id": "Extra zone 2 circuit",
+              "hw_extra_zone_3_heating_entity_id": "Extra zone 3 heating",
+              "hw_extra_zone_3_circuit_entity_id": "Extra zone 3 circuit",
+              "hw_extra_zone_4_heating_entity_id": "Extra zone 4 heating",
+              "hw_extra_zone_4_circuit_entity_id": "Extra zone 4 circuit"
+            }
+          }
+        },
+        "abort": {
+          "entry_removed": "This Roomstat hot water entry no longer exists."
+        }
+      }
+    },
+    "hw_entity_disabled": {
+      "title": "Hot water: {entity_id} is disabled",
+      "fix_flow": {
+        "step": {
+          "replace": {
+            "title": "Replace {entity_id}",
+            "description": "The Roomstat hot water controller uses `{entity_id}`, but it is disabled, so it never reports.\n\nEnable it again under Settings → Devices & services → Entities, or pick the entity to use instead. An optional setting can be left empty to stop using it. The hot water controller then reloads with the new setting.",
+            "data": {
+              "hw_water_heater_entity_id": "Tado hot water",
+              "hw_flow_entity_id": "Boiler flow temperature",
+              "hw_return_entity_id": "Boiler return temperature",
+              "hw_presence_entity_id": "Someone home",
+              "hw_arrival_entity_id": "Expected arrival",
+              "hw_close_entity_id": "Someone close to home",
+              "hw_outdoor_entity_id": "Outdoor temperature",
+              "hw_gas_meter_entity_id": "Gas meter reading",
+              "hw_extra_zone_1_heating_entity_id": "Extra zone 1 heating",
+              "hw_extra_zone_1_circuit_entity_id": "Extra zone 1 circuit",
+              "hw_extra_zone_2_heating_entity_id": "Extra zone 2 heating",
+              "hw_extra_zone_2_circuit_entity_id": "Extra zone 2 circuit",
+              "hw_extra_zone_3_heating_entity_id": "Extra zone 3 heating",
+              "hw_extra_zone_3_circuit_entity_id": "Extra zone 3 circuit",
+              "hw_extra_zone_4_heating_entity_id": "Extra zone 4 heating",
+              "hw_extra_zone_4_circuit_entity_id": "Extra zone 4 circuit"
+            }
+          }
+        },
+        "abort": {
+          "entry_removed": "This Roomstat hot water entry no longer exists."
+        }
+      }
+    },
+    "hw_sensors_stale": {
+      "title": "Hot water: the boiler pipe sensors have stopped reporting",
+      "description": "The flow or return sensor of the boiler has sent no reading for a while, so Roomstat cannot see the burner. Hot water runs on the timed fallback meanwhile: the same three daily runs, each for its full time.\n\nCheck the boiler device (power, network, ESPHome). This repair disappears by itself once both sensors report again."
+    },
+    "hw_commands_failing": {
+      "title": "Hot water: the Tado hot water commands are failing",
+      "description": "Roomstat's last commands to the Tado hot water zone could not be sent, or Tado did not take them (the call failed and the zone then showed no heat), or did not show them, or a run reached its limit of switch-ons. It tries again within its limits (a scheduled run until 90 minutes before the next one), but a run may not start or may not end (a run's Tado timer ends it in the end).\n\nCheck the Tado integration, the cloud connection and that the Tado hot water entity in the Roomstat options is available. This repair disappears by itself once a command goes through and shows."
+    },
+    "hw_no_flame": {
+      "title": "Hot water: the boiler did not fire for a hot water run",
+      "description": "The Tado hot water zone showed Roomstat's switch-on, but the boiler did not light within 20 minutes, and the cylinder had not just had its weekly full cycle (only after that cycle is a run that finds the zone on but no flame treated as normal, because the cylinder did not ask for heat; after an ordinary reheat it is reported).\n\nCheck the boiler's display for a fault or lockout, that the cylinder thermostat is calling (its dial, or a full cycle that left the cylinder at its setting), and that the hot water zone valve opens. This repair disappears with the next real reheat."
+    },
+    "hw_no_reheat": {
+      "title": "Hot water: no reheat for 12 hours",
+      "description": "The boiler has not reheated the hot water cylinder for 12 hours, whatever the schedule. This checks the result (a reheat that did not happen), whatever the runs' own checks say.\n\nCheck the Tado hot water zone, the boiler pipe sensors and the hot water activity log. A persistent notification says the same."
+    },
+    "hw_full_cycle_overdue": {
+      "title": "Hot water: the weekly full cycle is overdue",
+      "description": "The weekly full cycle (the hot water run that heats the cylinder right through) has not completed in over a week. Check the hot water activity log for why runs end early, or press the full cycle button."
+    },
+    "hw_stalled": {
+      "title": "Hot water: the controller has stopped",
+      "description": "The hot water controller has not completed a step for several minutes while a run was on, so the run was handed back to Tado's schedule. Check the Home Assistant log for errors from Roomstat and reload the Roomstat hot water entry."
+    },
+    "hw_meter_rejected": {
+      "title": "Hot water: a gas meter reading was refused",
+      "description": "The last gas meter reading was not used: {reason}.\n\nCheck the number and try again with the add gas meter reading service. A reading that is far above the last one needs the force option. A reading span includes cooking, so do not take readings while the gas hob is on. This repair disappears when a reading is accepted."
+    },
+    "hw_statistics_failing": {
+      "title": "Hot water: the boiler statistics are failing",
+      "description": "The boiler statistics raised an error, so their sensors may be out of date. Hot water runs are not affected: the controller does not depend on them.\n\nCheck the Home Assistant log for the error from Roomstat and report it. This repair disappears by itself once the statistics work again."
+    },
+    "hw_overlay_sensor": {
+      "title": "Hot water: the Tado overlay sensor cannot say how an overlay ends",
+      "description": "Roomstat reads how a hot water overlay ends (a timer or manual) from the overlay binary sensor on the Tado hot water device. That sensor is {problem}, so a heat switched on outside Roomstat is treated as manual and handed back to Tado after the run cap, in case it has no end.\n\nCheck that the Tado integration is loaded and that the hot water zone's overlay sensor is enabled. This repair disappears by itself once the sensor works."
+    }
+  },
+  "services": {
+    "hot_water_run": {
+      "name": "Hot water run",
+      "description": "Start a hot water run now, whatever the schedule says. It is refused while hot water is switched off, while the house is on vacation, or while a run is already on.",
+      "fields": {
+        "full_cycle": {
+          "name": "Full cycle",
+          "description": "Run to 59-60 degrees (up to 2 hours) instead of an ordinary run."
+        }
+      }
+    },
+    "add_gas_meter_reading": {
+      "name": "Add gas meter reading",
+      "description": "Record a reading of the gas meter. Two readings at least 6 hours apart calibrate the gas estimate.",
+      "fields": {
+        "reading": {
+          "name": "Reading",
+          "description": "The meter in cubic metres."
+        },
+        "at": {
+          "name": "Time",
+          "description": "When it was read. Now if left empty."
+        },
+        "force": {
+          "name": "Force",
+          "description": "Record a reading that was refused for being a large jump from the previous one. Use it when you are sure. A reading below the previous one, or above a later one, is never recorded."
+        }
+      }
     }
   }
 }

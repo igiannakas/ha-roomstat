@@ -1,0 +1,29 @@
+hot_water_run:
+  fields:
+    full_cycle:
+      required: false
+      default: false
+      selector:
+        boolean:
+
+add_gas_meter_reading:
+  fields:
+    reading:
+      required: true
+      example: 3568.35
+      selector:
+        number:
+          min: 0
+          max: 99999999
+          step: 0.001
+          mode: box
+          unit_of_measurement: m³
+    at:
+      required: false
+      selector:
+        datetime:
+    force:
+      required: false
+      default: false
+      selector:
+        boolean:

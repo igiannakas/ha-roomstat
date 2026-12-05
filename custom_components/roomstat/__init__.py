@@ -30,16 +30,23 @@ from .const import (
     CONF_EXTERNAL_TEMPERATURE_ENTITY_ID,
     CONF_FALLBACK_ENTITY_ID,
     CONF_HEATING_POWER_ENTITY_ID,
+    CONF_KIND,
     DOMAIN,
+    KIND_HOT_WATER,
     TADO_DOMAIN,
 )
+from .hotwater_services import async_register_services
 from .parameters import (
     ENTITY_MISSING_REPORT_S,
     REPORT_TS_MAX_AHEAD_S,
     ROOM_SENSOR_UNAVAILABLE_REPORT_S,
     CorrectionTuning,
 )
-from .repairs import async_check_entities, async_delete_entity_issues
+from .repairs import (
+    async_check_entities,
+    async_delete_entity_issues,
+    async_delete_hot_water_issues,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _COORDINATOR_LOGGER = logging.getLogger(f"{__name__}.coordinator")
@@ -53,12 +60,27 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
 ]
 
+# The hot water entry (one per house) has its own entities.
+HOT_WATER_PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.SENSOR,
+    Platform.WATER_HEATER,
+]
+
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
+def _is_hot_water(entry: ConfigEntry) -> bool:
+    """Whether the entry is the hot water controller (a room has no kind)."""
+    return entry.data.get(CONF_KIND) == KIND_HOT_WATER
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Serve the dashboard card (custom:roomstat-card)."""
+    """Serve the dashboard card (custom:roomstat-card) and the hot water
+    services."""
     await async_register_card(hass)
+    async_register_services(hass)
     return True
 
 
@@ -70,6 +92,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """
     if entry.version > 1:
         return False                 # written by a newer Roomstat
+    if _is_hot_water(entry):
+        # Made at the current option layout: the room steps never apply.
+        return True
     if entry.minor_version < 2:
         defaults = CorrectionTuning()
         options = migrate_options_v1_to_v2(
@@ -118,6 +143,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # 1. Ensure DOMAIN dict exists in hass.data
     hass.data.setdefault(DOMAIN, {})
+
+    if _is_hot_water(entry):
+        from .hotwater_entity import async_setup_hot_water
+
+        return await async_setup_hot_water(hass, entry, HOT_WATER_PLATFORMS)
 
     # The Top-up gain sensor went with dosed top-ups (2.24.0).  The migration
     # to minor version 3 removes it; this catches one that an older Roomstat
@@ -294,6 +324,10 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
+    if _is_hot_water(entry):
+        from .hotwater_entity import async_unload_hot_water
+
+        return await async_unload_hot_water(hass, entry, HOT_WATER_PLATFORMS)
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.data[DOMAIN].pop(entry.entry_id)
         if not hass.data[DOMAIN]:
@@ -310,5 +344,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove the repairs of a deleted room."""
+    """Remove the repairs of a deleted room, or of the hot water entry (which
+    also deletes what it saved: the state, the statistics, the gas readings)."""
     async_delete_entity_issues(hass, entry.entry_id)
+    if _is_hot_water(entry):
+        async_delete_hot_water_issues(hass, entry.entry_id)
+        from .hotwater_entity import async_remove_hot_water_data
+
+        await async_remove_hot_water_data(hass)

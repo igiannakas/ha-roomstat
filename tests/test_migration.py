@@ -82,8 +82,8 @@ class _ConfigEntries:
         return True
 
 
-def _entry(minor_version, options, *, entry_id="e1", title="Living Room", version=1):
-    return types.SimpleNamespace(entry_id=entry_id, title=title, version=version,
+def _entry(minor_version, options, *, entry_id="e1", title="Living Room", version=1, data=None):
+    return types.SimpleNamespace(entry_id=entry_id, title=title, version=version, data=dict(data or {}),
                                  minor_version=minor_version, options=dict(options))
 
 

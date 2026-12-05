@@ -36,7 +36,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .autotune import STATUSES
-from .const import DOMAIN
+from .const import CONF_KIND, DOMAIN, KIND_HOT_WATER
 from .preheat import STATES as PREHEAT_STATES
 from .regulation import MODES
 
@@ -241,6 +241,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Roomstat sensor entities."""
+    if entry.data.get(CONF_KIND) == KIND_HOT_WATER:
+        from .hotwater_sensors import async_setup_hot_water_sensors
+
+        await async_setup_hot_water_sensors(hass, entry, async_add_entities)
+        return
     coordinator = hass.data[DOMAIN][entry.entry_id]
     entity = RoomstatBoostTimerSensor(coordinator, entry)
     coordinator.sensor_entity = entity

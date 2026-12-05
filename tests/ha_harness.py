@@ -13,7 +13,10 @@ import dataclasses
 import datetime
 import enum
 import importlib.util
+import json
+import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -30,7 +33,39 @@ except ImportError:
 _CALL_LATER: list[dict] = []
 
 
+def _hass_callback(func):
+    """Home Assistant's ``@callback``: it only marks the function as one that
+    is safe to run in the event loop (``homeassistant.core.callback``)."""
+    func._hass_callback = True
+    return func
+
+
+def loop_safe(func) -> bool:
+    """What Home Assistant's ``get_hassjob_callable_job_type`` accepts as
+    running in the event loop: a coroutine function or a ``@callback``,
+    looked at through ``functools.partial`` and bound methods.  Anything
+    else runs in an executor thread in real Home Assistant."""
+    import functools
+    import inspect
+
+    while isinstance(func, functools.partial):
+        func = func.func
+    if inspect.iscoroutinefunction(func):
+        return True
+    return bool(getattr(func, "_hass_callback", False))
+
+
+def require_loop_safe(func, where: str) -> None:
+    """The stub's trackers refuse a listener Home Assistant would run in an
+    executor thread (B1 of the 2.28.0 hot water review)."""
+    if not loop_safe(func):
+        raise TypeError(
+            f"{where}: {getattr(func, '__qualname__', func)!r} is neither a @callback nor a "
+            "coroutine function, so Home Assistant would run it in an executor thread")
+
+
 def _stub_call_later(hass, delay, callback):
+    require_loop_safe(callback, "async_call_later")
     entry = {"delay": delay, "callback": callback, "cancelled": False}
     _CALL_LATER.append(entry)
 
@@ -38,6 +73,16 @@ def _stub_call_later(hass, delay, callback):
         entry["cancelled"] = True
 
     return cancel
+
+
+def _stub_tracker(name: str, index: int):
+    """A tracker that listens to nothing and refuses a listener that is not
+    loop-safe (``index``: where the listener is among the arguments)."""
+    def track(*args, **kwargs):
+        listener = kwargs.get("action") or kwargs.get("callback") or args[index]
+        require_loop_safe(listener, name)
+        return lambda: None
+    return track
 
 
 def _install_ha_stubs() -> None:
@@ -129,6 +174,20 @@ def _install_ha_stubs() -> None:
     class ServiceValidationError(HomeAssistantError):
         pass
 
+    class UnsupportedStorageVersionError(HomeAssistantError):
+        """As HA 2026.11's (homeassistant/exceptions.py)."""
+
+        def __init__(self, storage_key, found_version, max_supported_version):
+            super().__init__(
+                f"Storage file {storage_key} has version {found_version} which is newer "
+                f"than the max supported version {max_supported_version}")
+            self.storage_key = storage_key
+            self.found_version = found_version
+            self.max_supported_version = max_supported_version
+
+    from tests import vol_stub
+
+    vol_stub.install()
     mod("homeassistant")
     mod("homeassistant.components")
     mod(
@@ -145,6 +204,7 @@ def _install_ha_stubs() -> None:
         pass
 
     class EntityCategory(str, enum.Enum):  # noqa: UP042
+        CONFIG = "config"
         DIAGNOSTIC = "diagnostic"
 
     mod(
@@ -155,11 +215,16 @@ def _install_ha_stubs() -> None:
 
     class SensorDeviceClass(str, enum.Enum):  # noqa: UP042
         DURATION = "duration"
+        ENERGY = "energy"
         ENUM = "enum"
+        GAS = "gas"
         TEMPERATURE = "temperature"
+        TIMESTAMP = "timestamp"
 
     class SensorStateClass(str, enum.Enum):  # noqa: UP042
         MEASUREMENT = "measurement"
+        TOTAL = "total"
+        TOTAL_INCREASING = "total_increasing"
 
     @dataclasses.dataclass(frozen=True, kw_only=True)
     class SensorEntityDescription:
@@ -181,6 +246,11 @@ def _install_ha_stubs() -> None:
         SensorEntityDescription=SensorEntityDescription, SensorStateClass=SensorStateClass,
     )
 
+    class ButtonEntity(_Entity):
+        pass
+
+    mod("homeassistant.components.button", ButtonEntity=ButtonEntity)
+
     class NumberDeviceClass(str, enum.Enum):  # noqa: UP042
         TEMPERATURE = "temperature"
 
@@ -201,31 +271,316 @@ def _install_ha_stubs() -> None:
         CLIMATE = "climate"
         NUMBER = "number"
         SENSOR = "sensor"
+        WATER_HEATER = "water_heater"
 
     mod("homeassistant.config_entries", ConfigEntry=object)
     mod("homeassistant.const", ATTR_TEMPERATURE="temperature", PRECISION_TENTHS=0.1,
+        EVENT_HOMEASSISTANT_STOP="homeassistant_stop",
         UnitOfTemperature=types.SimpleNamespace(CELSIUS="°C"),
-        UnitOfTime=types.SimpleNamespace(MINUTES="min"),
+        UnitOfTime=types.SimpleNamespace(MINUTES="min", SECONDS="s"),
+        UnitOfEnergy=types.SimpleNamespace(KILO_WATT_HOUR="kWh"),
+        UnitOfVolume=types.SimpleNamespace(CUBIC_METERS="m³"),
+        PERCENTAGE="%",
         EntityCategory=EntityCategory, Platform=Platform)
+    class ServiceCall:
+        def __init__(self, hass, domain, service, data):
+            self.hass = hass
+            self.domain = domain
+            self.service = service
+            self.data = data
+
     mod("homeassistant.core", CALLBACK_TYPE=object, HomeAssistant=object,
-        callback=lambda f: f)
+        ServiceCall=ServiceCall, callback=_hass_callback)
     mod("homeassistant.exceptions", HomeAssistantError=HomeAssistantError,
-        ServiceValidationError=ServiceValidationError)
+        ServiceValidationError=ServiceValidationError,
+        UnsupportedStorageVersionError=UnsupportedStorageVersionError)
     mod("homeassistant.helpers")
     # For the integration's __init__.py (tests/test_migration.py); a test
     # gives its hass object an entity registry.
+    def _boolean(value):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.lower() in ("true", "on", "yes", "1", "enable"):
+            return True
+        if isinstance(value, str) and value.lower() in ("false", "off", "no", "0", "disable"):
+            return False
+        raise ValueError(f"invalid boolean {value!r}")
+
+    def _datetime(value):
+        if isinstance(value, datetime.datetime):
+            return value
+        return datetime.datetime.fromisoformat(str(value))
+
     mod("homeassistant.helpers.config_validation",
-        config_entry_only_config_schema=lambda domain: None)
-    mod("homeassistant.helpers.entity_registry", async_get=lambda hass: hass.entity_registry)
+        config_entry_only_config_schema=lambda domain: None,
+        boolean=_boolean, datetime=_datetime)
+    mod("homeassistant.helpers.entity_registry", async_get=lambda hass: hass.entity_registry,
+        async_entries_for_device=lambda registry, device_id: registry.entries_for_device(device_id))
     mod("homeassistant.helpers.typing", ConfigType=dict)
     mod("homeassistant.helpers.device_registry", DeviceInfo=dict)
     mod("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
     mod(
         "homeassistant.helpers.event",
         async_call_later=_stub_call_later,
-        async_track_state_change_event=lambda *a, **k: (lambda: None),
-        async_track_time_interval=lambda *a, **k: (lambda: None),
+        async_track_state_change_event=_stub_tracker("async_track_state_change_event", 2),
+        async_track_state_report_event=_stub_tracker("async_track_state_report_event", 2),
+        async_track_time_interval=_stub_tracker("async_track_time_interval", 1),
     )
+    # The hot water entry (tests/hotwater_rig.py drives these).
+    class WaterHeaterEntityFeature(enum.IntFlag):
+        TARGET_TEMPERATURE = 1
+        OPERATION_MODE = 2
+        AWAY_MODE = 4
+        ON_OFF = 8
+
+    # HA 2026.11's WaterHeaterEntity (components/water_heater/entity.py):
+    # ``state`` is final and is ``current_operation``; ``state_attributes``
+    # (final) and ``capability_attributes`` read ``native_temperature_unit``
+    # and the native temperatures; with no temperature feature ``min_temp`` /
+    # ``max_temp`` are 110 / 140 °F in the native unit.  The old temperature
+    # names are deprecated (they stop working in 2027.11): providing any of
+    # them is an error here, as for the climate entity.
+    deprecated_water_heater = frozenset({
+        "temperature_unit", "_attr_temperature_unit",
+        "current_temperature", "_attr_current_temperature",
+        "target_temperature", "_attr_target_temperature",
+        "target_temperature_high", "_attr_target_temperature_high",
+        "target_temperature_low", "_attr_target_temperature_low",
+    })
+    final_water_heater = frozenset({"state", "state_attributes"})
+
+    def _show_temp(hass, temperature, unit, precision):
+        if temperature is None:
+            return None
+        if not isinstance(temperature, (int, float)):
+            raise TypeError(f"Temperature is not a number: {temperature}")
+        if unit != hass.config.units.temperature_unit:
+            raise AssertionError("the stub converts no units")
+        if precision == 0.5:
+            return round(temperature * 2) / 2.0
+        if precision == 0.1:
+            return round(temperature, 1)
+        return round(temperature)
+
+    class WaterHeaterEntity(_Entity):
+        _attr_current_operation = None
+        _attr_is_away_mode_on = None
+        _attr_native_current_temperature = None
+        _attr_native_target_temperature = None
+        _attr_native_target_temperature_high = None
+        _attr_native_target_temperature_low = None
+        _attr_operation_list = None
+        _attr_supported_features = WaterHeaterEntityFeature(0)
+        _attr_target_temperature_step = None
+
+        def __init_subclass__(cls, **kwargs):
+            super().__init_subclass__(**kwargs)
+            for klass in cls.__mro__:
+                if klass is WaterHeaterEntity:
+                    break
+                old = deprecated_water_heater & set(vars(klass))
+                if old:
+                    raise TypeError(
+                        f"{klass.__name__} provides the deprecated water heater "
+                        f"temperature API: {sorted(old)}")
+                overridden = final_water_heater & set(vars(klass))
+                if overridden:
+                    raise TypeError(f"{klass.__name__} overrides final {sorted(overridden)}")
+
+        @property
+        def state(self):
+            return self.current_operation
+
+        @property
+        def native_temperature_unit(self):
+            return self._attr_native_temperature_unit
+
+        @property
+        def current_operation(self):
+            return self._attr_current_operation
+
+        @property
+        def operation_list(self):
+            return self._attr_operation_list
+
+        @property
+        def native_current_temperature(self):
+            return self._attr_native_current_temperature
+
+        @property
+        def native_target_temperature(self):
+            return self._attr_native_target_temperature
+
+        @property
+        def native_target_temperature_high(self):
+            return self._attr_native_target_temperature_high
+
+        @property
+        def native_target_temperature_low(self):
+            return self._attr_native_target_temperature_low
+
+        @property
+        def target_temperature_step(self):
+            return self._attr_target_temperature_step
+
+        @property
+        def is_away_mode_on(self):
+            return self._attr_is_away_mode_on
+
+        @property
+        def supported_features(self):
+            return self._attr_supported_features
+
+        @property
+        def precision(self):
+            if hasattr(self, "_attr_precision"):
+                return self._attr_precision
+            return 0.1 if self.hass.config.units.temperature_unit == "°C" else 1.0
+
+        def _from_f(self, value):
+            unit = self.native_temperature_unit
+            return (value - 32.0) * 5.0 / 9.0 if unit == "°C" else float(value)
+
+        @property
+        def min_temp(self):
+            if hasattr(self, "_attr_min_temp"):
+                return self._attr_min_temp
+            return self._from_f(110)
+
+        @property
+        def max_temp(self):
+            if hasattr(self, "_attr_max_temp"):
+                return self._attr_max_temp
+            return self._from_f(140)
+
+        @property
+        def capability_attributes(self):
+            unit = self.native_temperature_unit
+            data = {
+                "min_temp": _show_temp(self.hass, self.min_temp, unit, self.precision),
+                "max_temp": _show_temp(self.hass, self.max_temp, unit, self.precision),
+            }
+            if step := self.target_temperature_step:
+                data["target_temp_step"] = step
+            if WaterHeaterEntityFeature.OPERATION_MODE in self.supported_features:
+                data["operation_list"] = self.operation_list
+            return data
+
+        @property
+        def state_attributes(self):
+            unit = self.native_temperature_unit
+            p = self.precision
+            data = {
+                "current_temperature": _show_temp(self.hass, self.native_current_temperature,
+                                                  unit, p),
+                "temperature": _show_temp(self.hass, self.native_target_temperature, unit, p),
+                "target_temp_high": _show_temp(self.hass, self.native_target_temperature_high,
+                                               unit, p),
+                "target_temp_low": _show_temp(self.hass, self.native_target_temperature_low,
+                                              unit, p),
+                "temperature_unit": self.hass.config.units.temperature_unit,
+            }
+            features = self.supported_features
+            if WaterHeaterEntityFeature.OPERATION_MODE in features:
+                data["operation_mode"] = self.current_operation
+            if WaterHeaterEntityFeature.AWAY_MODE in features:
+                data["away_mode"] = "on" if self.is_away_mode_on else "off"
+            return data
+
+        def async_write_ha_state(self):
+            # As Home Assistant: every write reads the state and every
+            # attribute, so a name the base no longer serves fails here.
+            self.last_written = self.written_state()
+            super().async_write_ha_state()
+
+        def written_state(self):
+            """What ``async_write_ha_state`` would write: the state and every
+            attribute (the stub's own reading of HA's state machine)."""
+            attrs = {**self.capability_attributes, **self.state_attributes,
+                     **(getattr(self, "extra_state_attributes", None) or {})}
+            return self.state, attrs
+
+    mod("homeassistant.components.water_heater", WaterHeaterEntity=WaterHeaterEntity,
+        WaterHeaterEntityFeature=WaterHeaterEntityFeature)
+
+    def _notify_create(hass, message, title=None, notification_id=None):
+        hass.notifications[notification_id] = (title, message)
+
+    def _notify_dismiss(hass, notification_id):
+        hass.notifications.pop(notification_id, None)
+
+    mod("homeassistant.components.persistent_notification",
+        async_create=_notify_create, async_dismiss=_notify_dismiss)
+
+    class Store:
+        """HA's Store on ``hass.store_data`` (saved as JSON, as on disk)."""
+
+        def __init__(self, hass, version, key, *, minor_version=1, max_readable_version=None,
+                     **_):
+            self.hass = hass
+            self.version = version
+            self.key = key
+            self.minor_version = minor_version
+            self._max_readable_version = (max_readable_version if max_readable_version
+                                          is not None else version)
+
+        @property
+        def path(self):
+            """The file on disk (``hass.config.path(".storage", key)``)."""
+            return self.hass.config.path(".storage", self.key)
+
+        async def _async_migrate_func(self, old_major_version, old_minor_version, old_data):
+            # As Home Assistant's base Store: no migration unless overridden.
+            raise NotImplementedError
+
+        async def async_load(self):
+            raw = self.hass.store_data.get(self.key)
+            if raw is None:
+                return None
+            data = json.loads(raw)
+            # ``hass.store_versions[key] = (major, minor)``: what the file was
+            # written with; a Store of another version migrates it, as HA's.
+            written = getattr(self.hass, "store_versions", {}).get(self.key)
+            if written is not None and tuple(written) != (self.version, self.minor_version):
+                # As HA 2026.11 (helpers/storage.py): a newer major version
+                # raises before the migrate function is called.
+                if written[0] > self._max_readable_version:
+                    raise UnsupportedStorageVersionError(
+                        self.key, written[0], self._max_readable_version)
+                data = await self._async_migrate_func(written[0], written[1], data)
+            return data
+
+        async def async_save(self, data):
+            # As Home Assistant's: a save now replaces a delayed one, whose
+            # data function is then never called.
+            self.hass.delayed_saves.pop(self.key, None)
+            getattr(self.hass, "delayed_due", {}).pop(self.key, None)
+            self.hass.store_data[self.key] = json.dumps(data)
+            getattr(self.hass, "store_versions", {}).pop(self.key, None)
+
+        async def async_remove(self):
+            self.hass.delayed_saves.pop(self.key, None)
+            getattr(self.hass, "delayed_due", {}).pop(self.key, None)
+            self.hass.store_data.pop(self.key, None)
+            getattr(self.hass, "store_versions", {}).pop(self.key, None)
+            # The file on disk too, where the hass object has one (the rig's).
+            config = getattr(self.hass, "config", None)
+            if config is not None and hasattr(config, "path"):
+                try:
+                    os.unlink(self.path)
+                except FileNotFoundError:
+                    pass
+
+        def async_delay_save(self, data_func, delay=0):
+            # Written ``delay`` seconds later (on the clock ``time.time`` reads:
+            # the e2e rig's ``run_due_saves`` does it), or at the final write
+            # of a normal stop; a crash loses it.
+            self.hass.delayed_saves[self.key] = data_func
+            if not hasattr(self.hass, "delayed_due"):
+                self.hass.delayed_due = {}
+            self.hass.delayed_due[self.key] = time.time() + delay
+
+    mod("homeassistant.helpers.storage", Store=Store)
     mod("homeassistant.helpers.restore_state", ExtraStoredData=ExtraStoredData,
         RestoreEntity=RestoreEntity)
     mod("homeassistant.helpers.update_coordinator", CoordinatorEntity=CoordinatorEntity,

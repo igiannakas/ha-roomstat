@@ -1,5 +1,6 @@
 """Load the HA-free modules (parameters, lookahead, regulation, autotune,
-climate_controllers, activity, preheat) for tests.
+climate_controllers, activity, preheat, boiler, hotwater_schedule,
+hotwater_options, hotwater_judge, hotwater_controller, boiler_stats) for tests.
 
 Not a test module.  Loads them as ``roomstat_pure.*`` so relative imports
 work without importing the package ``__init__`` (which needs Home Assistant).
@@ -38,3 +39,9 @@ autotune = _load("autotune")
 climate_controllers = _load("climate_controllers")
 activity = _load("activity")
 preheat = _load("preheat")
+boiler = _load("boiler")
+hotwater_schedule = _load("hotwater_schedule")
+hotwater_options = _load("hotwater_options")
+hotwater_judge = _load("hotwater_judge")
+hotwater_controller = _load("hotwater_controller")
+boiler_stats = _load("boiler_stats")

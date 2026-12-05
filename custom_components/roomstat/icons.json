@@ -101,6 +101,108 @@
       },
       "preheat_recovery": {
         "default": "mdi:chart-timeline-variant"
+      },
+      "state": {
+        "default": "mdi:water-boiler"
+      },
+      "next_run": {
+        "default": "mdi:clock-start"
+      },
+      "last_reheat": {
+        "default": "mdi:water-boiler-auto"
+      },
+      "last_full_cycle": {
+        "default": "mdi:shield-sun-outline"
+      },
+      "store_estimate": {
+        "default": "mdi:thermometer-water"
+      },
+      "last_first_burn": {
+        "default": "mdi:gauge"
+      },
+      "gas_saving_today": {
+        "default": "mdi:piggy-bank-outline"
+      },
+      "status": {
+        "default": "mdi:fire"
+      },
+      "starts_today": {
+        "default": "mdi:counter"
+      },
+      "cut_outs_today": {
+        "default": "mdi:fire-off"
+      },
+      "gas_today": {
+        "default": "mdi:meter-gas"
+      },
+      "condensing_share_today": {
+        "default": "mdi:water-percent"
+      },
+      "longest_burn_today": {
+        "default": "mdi:timer-sand"
+      },
+      "last_burn": {
+        "default": "mdi:fire-circle"
+      },
+      "last_call_to_flame": {
+        "default": "mdi:timer-outline"
+      },
+      "last_pause": {
+        "default": "mdi:pause-circle-outline"
+      },
+      "hot_water_shared_share_today": {
+        "default": "mdi:share-variant-outline"
+      },
+      "overlay_last": {
+        "default": "mdi:layers-outline"
+      },
+      "overlay_cut_outs_avoided": {
+        "default": "mdi:fire-off"
+      },
+      "overlay_starts_avoided": {
+        "default": "mdi:counter"
+      },
+      "overlay_kwh_saved": {
+        "default": "mdi:leaf"
+      },
+      "gas_meter": {
+        "default": "mdi:meter-gas"
+      },
+      "gas_measured_last_interval": {
+        "default": "mdi:meter-gas-outline"
+      },
+      "gas_estimate_factor": {
+        "default": "mdi:scale-balance"
+      },
+      "degree_days_today": {
+        "default": "mdi:snowflake-thermometer"
+      },
+      "gas_room_today": {
+        "default": "mdi:meter-gas-outline"
+      },
+      "burn_room_condensing_today": {
+        "default": "mdi:fire-circle"
+      },
+      "burn_room_non_condensing_today": {
+        "default": "mdi:fire"
+      },
+      "gas_hot_water_today": {
+        "default": "mdi:meter-gas-outline"
+      },
+      "burn_hot_water_condensing_today": {
+        "default": "mdi:fire-circle"
+      },
+      "burn_hot_water_non_condensing_today": {
+        "default": "mdi:fire"
+      },
+      "gas_joint_today": {
+        "default": "mdi:meter-gas-outline"
+      },
+      "burn_joint_condensing_today": {
+        "default": "mdi:fire-circle"
+      },
+      "burn_joint_non_condensing_today": {
+        "default": "mdi:fire"
       }
     },
     "binary_sensor": {
@@ -112,12 +214,36 @@
         "state": {
           "on": "mdi:thermometer-alert"
         }
+      },
+      "calling": {
+        "default": "mdi:water-boiler",
+        "state": {
+          "on": "mdi:water-boiler",
+          "off": "mdi:water-boiler-off"
+        }
+      },
+      "problem": {
+        "default": "mdi:alert-circle-outline"
       }
     },
     "button": {
       "resume_schedule": {
         "default": "mdi:calendar-sync"
+      },
+      "now": {
+        "default": "mdi:water-plus"
+      },
+      "full_cycle_now": {
+        "default": "mdi:shield-sun"
       }
+    }
+  },
+  "services": {
+    "hot_water_run": {
+      "service": "mdi:water-boiler-auto"
+    },
+    "add_gas_meter_reading": {
+      "service": "mdi:meter-gas"
     }
   }
 }

@@ -12,6 +12,15 @@ from homeassistant.components.climate import (
     PRESET_ECO,
 )
 
+# The entry kind (the hot water controller); re-exported for the integration.
+from .hotwater_options import (  # noqa: F401
+    CONF_KIND,
+    HW_DATA_KEY,
+    HW_UNIQUE_ID,
+    KIND_HOT_WATER,
+    KIND_ROOM,
+)
+
 DOMAIN = "roomstat"
 
 CONF_SOURCE_ENTITY_ID = "source_entity_id"

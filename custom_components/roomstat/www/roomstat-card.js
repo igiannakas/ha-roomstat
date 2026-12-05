@@ -11,11 +11,12 @@
  *   name: Living Room          # optional, defaults to the area name
  *   icon: mdi:sofa             # optional, defaults to the area icon
  *   heating_entity: sensor.x   # optional, found automatically for Tado
+ *   hot_water_entity: water_heater.roomstat_hot_water   # optional, one more line
  *
  * Served and registered by the roomstat integration; no resource to add.
  */
 
-const CARD_VERSION = "1.5.7";
+const CARD_VERSION = "1.6.0";
 
 const MODE_NAMES = {
   comfort: "Day",
@@ -171,6 +172,51 @@ function boostConfirmText(s) {
   return parts.join(" ");
 }
 
+// The hot water row (card 1.6.0, optional ``hot_water_entity``): one line
+// about the house's hot water controller, read from the Roomstat water
+// heater's state and attributes.  What it is doing now, or when it next
+// reheats; "problem" when the controller reports one (not the weekly full
+// cycle being overdue, which the problem sensor leaves out too).  Null when
+// the card is not set up for it, so a card without the option is as it was.
+const HOT_WATER_PHASES = {
+  vacation: "Vacation",
+  calling: "Switching on",
+  buffer_trial: "Trying a top-up",
+  full_cycle: "Full cycle",
+  timed: "Timed runs",
+  tado_off: "Off in the Tado app",
+};
+const hotWaterStatus = (hass, config) => {
+  const id = config.hot_water_entity;
+  if (!id) return null;
+  const st = hass.states[id];
+  if (!st || st.state === "unavailable" || st.state === "unknown") return "Hot water · unavailable";
+  if (st.state === "off") return "Hot water · Off";
+  const a = st.attributes || {};
+  // The weekly full cycle is named from the moment its run starts (the run's
+  // own flag, not only the phase after the first cut-out).
+  const full = a.run_full_cycle === true;
+  let text;
+  if (a.phase === "calling" && full) text = "Full cycle · switching on";
+  else if (HOT_WATER_PHASES[a.phase]) text = HOT_WATER_PHASES[a.phase];
+  else if (a.phase === "heating") {
+    // The minutes are worked out here from when the first burn began (a time
+    // that is fixed for the burn, so the recorder writes nothing as it
+    // runs); the attribute that moves is only the fallback.
+    const began = a.run_first_burn_started_at ? Date.parse(a.run_first_burn_started_at) : NaN;
+    const mins = Number.isNaN(began) ? num(a.run_first_burn_min)
+      : Math.max(0, (Date.now() - began) / 60000);
+    const burn = mins === null ? null : fmtMins(Math.round(mins));
+    if (full) text = burn === null ? "Full cycle" : `Full cycle · ${burn}`;
+    else text = burn === null ? "Heating" : `Heating · ${burn}`;
+  } else {
+    const next = fmtClock(hass, a.next_run_at);
+    text = next ? `Next ${next}` : "Idle";
+  }
+  const problem = Array.isArray(a.warnings) && a.warnings.some((w) => w !== "full_cycle_overdue");
+  return `Hot water · ${text}${problem ? " · problem" : ""}`;
+};
+
 /* ------------------------------------------------------------------------ */
 /* Room state – everything the card shows, derived from hass in one place    */
 /* ------------------------------------------------------------------------ */
@@ -256,6 +302,7 @@ function roomState(hass, config, ids) {
     boostUntil,
     boostReturnsTo: a.boost_returns_to ?? null,
     boostReturnsToC: num(a.boost_returns_to_c),
+    hotWater: hotWaterStatus(hass, config),
   };
 }
 
@@ -415,7 +462,7 @@ const CARD_CSS = `
   .line { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); letter-spacing: .2px; }
   .temps { display: flex; align-items: center; column-gap: 3px; white-space: nowrap; overflow: hidden; }
   .temps ha-icon { --mdc-icon-size: 13px; margin-bottom: 1px; }
-  .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status, .hotwater { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .modes { display: flex; justify-content: space-between; gap: 6px; padding: 0 12px 12px; }
   .mode { all: unset; box-sizing: border-box; flex: 0 0 auto; display: flex; align-items: center; justify-content: center;
     width: 34px; height: 34px; border-radius: 17px; cursor: pointer; transition: background-color 180ms;
@@ -468,11 +515,21 @@ class RoomstatCard extends HTMLElement {
           ],
         },
         { name: "heating_entity", selector: { entity: { domain: "sensor" } } },
+        { name: "hot_water_entity", selector: { entity: { domain: "water_heater", integration: "roomstat" } } },
       ],
       computeLabel: (s) =>
-        ({ entity: "Thermostat", name: "Name", icon: "Icon", heating_entity: "Heating % sensor (optional)" })[s.name],
+        ({
+          entity: "Thermostat",
+          name: "Name",
+          icon: "Icon",
+          heating_entity: "Heating % sensor (optional)",
+          hot_water_entity: "Hot water (optional)",
+        })[s.name],
       computeHelper: (s) =>
-        s.name === "heating_entity" ? "Found automatically for Tado. Set it only if the % stays empty." : undefined,
+        ({
+          heating_entity: "Found automatically for Tado. Set it only if the % stays empty.",
+          hot_water_entity: "Adds a line with what the house's hot water is doing. Pick the Roomstat hot water entity.",
+        })[s.name],
     };
   }
 
@@ -519,6 +576,7 @@ class RoomstatCard extends HTMLElement {
             <div class="name"></div>
             <div class="line temps"></div>
             <div class="line status"></div>
+            <div class="line hotwater" hidden></div>
           </div>
         </div>
         <div class="modes">
@@ -537,6 +595,7 @@ class RoomstatCard extends HTMLElement {
       name: root.querySelector(".name"),
       temps: root.querySelector(".temps"),
       status: root.querySelector(".status"),
+      hotWater: root.querySelector(".hotwater"),
       modes: [...root.querySelectorAll(".mode")],
     };
     this._wireHold(this._el.head);
@@ -607,6 +666,8 @@ class RoomstatCard extends HTMLElement {
       this._lastTemps = temps;
     }
     if (e.status.textContent !== s.status) e.status.textContent = s.status;
+    e.hotWater.hidden = s.hotWater === null;
+    if (s.hotWater !== null && e.hotWater.textContent !== s.hotWater) e.hotWater.textContent = s.hotWater;
 
     for (const btn of e.modes) {
       const def = BUTTONS.find((b) => b.preset === btn.dataset.preset);

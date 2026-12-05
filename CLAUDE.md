@@ -55,11 +55,20 @@ parameters.py → lookahead.py        ├─ climate_activity.py (ActivityMixin)
                                     ├─ climate_preheat.py (PreheatMixin)
                                     ├─ climate_lookahead.py (LookaheadMixin)
                                     └─ __init__.py (coordinator), config_flow.py
+
+Hot water entry (2.28.0), HA-free:  HA bridge:
+parameters.py → boiler.py           hotwater_entity.py (HotWaterManager)
+boiler.py → hotwater_judge.py       ├─ water_heater.py, hotwater_sensors.py
+hotwater_schedule.py                ├─ hotwater_controls.py, hotwater_services.py
+→ hotwater_controller.py            ├─ hotwater_flow.py, hotwater_options.py
+boiler.py → boiler_stats.py         └─ hotwater_base.py, repairs.py, diagnostics.py
 ```
 
 Build new logic in the HA-free modules first (`parameters.py`,
 `regulation.py`, `autotune.py`, `climate_controllers.py`, `activity.py`,
-`preheat.py`, `lookahead.py`), then wire it into the HA modules.
+`preheat.py`, `lookahead.py`, `boiler.py`, `hotwater_schedule.py`,
+`hotwater_judge.py`, `hotwater_controller.py`, `boiler_stats.py`), then wire
+it into the HA modules.
 
 ### Key files
 
@@ -212,6 +221,10 @@ Build new logic in the HA-free modules first (`parameters.py`,
   URL carries a hash of the file (`card.py`), so any change to the card
   reaches browsers after the update; `CARD_VERSION` is only the console
   banner, bumped with each change.
+- `boiler.py`, `hotwater_*.py`, `boiler_stats.py`, `water_heater.py`: the
+  hot water entry and the boiler statistics (2.28.0), see "Hot water and
+  boiler statistics" below. `config_flow.py` offers Room or Hot water at
+  setup; a room entry has no `kind`.
 - `const.py`: DOMAIN, option keys, custom preset names, `safe_float()`.
 - `strings.json` + `translations/en.json`: UI texts, English only (owner,
   1 Nov 2026: no other languages, to save tokens; German was removed in
@@ -521,7 +534,10 @@ Read this before changing `regulation.py` or `parameters.py`.
   no migration runs on the way back up. The options flow drops
   `OBSOLETE_OPTIONS` and the dosing keys on save. Tested in
   `tests/test_migration.py`. When an option changes meaning or goes, bump
-  the minor version and migrate.
+  the minor version and migrate. The hot water entry (2.28.0) is a new
+  entry kind with its own settings (`hotwater_options`), not a new room
+  layout: room entries stay at minor 3 and a room entry is untouched
+  (`tests/test_migration.py`).
 - **Rate limit:** default 180 s between commands to save TRV batteries. Don't
   lower the default.
 - **TRV fallback** (option `fallback_entity_id`): a second climate entity for
@@ -2426,6 +2442,716 @@ Read this before changing `autotune.py` or `AutotuneConfig`.
     `claude/roomstat-dosed-topups-simulation-results-2026-10-31.md` and
     `claude/dosing-vs-hold-2026-11-02.md`.
 
+## Hot water and boiler statistics (2.28.0)
+
+Read this before changing `boiler.py`, `hotwater_*.py`, `boiler_stats.py`,
+`water_heater.py` or the hot water parts of `parameters.py`. Design, evidence
+and the owner's decisions: project docs `claude/boiler-*.md`,
+`claude/living-room-morning-2026-12-05.md` and the design in
+`/home/claude/hotwater_design/` (`design.md`, `decisions.md`). All numbers
+below come from the pipe recordings of 4-5 Dec 2026
+(`tests/fixtures/pipes_2026_12_04_05.json`), the boiler's status replay
+(`tests/fixtures/boiler_status_replay_2026_12_05.json`) and the gas meter.
+
+- **The owner's request (5 Dec 2026, 14:11 and after):** run the Tado hot
+  water zone from the boiler's own behaviour instead of a fixed Tado window,
+  keep the cylinder at about 52-55 °C with a weekly full cycle to 59-60 °C,
+  use hot water as a buffer when a room's heat-up makes the boiler cut out,
+  and keep statistics that show whether any of it helped. No shadow mode
+  (the owner went straight to live control). Test it on the recordings,
+  not on the house.
+- **One entry for the house** (`kind=hot_water`, unique ID `hot_water`; a
+  room entry has no `kind`; `__init__._is_hot_water`). The setup menu offers
+  Room and Hot water. The entry makes a controller, a burner observer and
+  the statistics; it needs the Tado `water_heater` and two pipe sensors
+  (flow and return, **water temperatures**: the corrections belong in the
+  sensors' own device, Roomstat applies none). Optional: presence, Home ETA's
+  two entities and expected arrival, outdoor temperature, a gas meter helper,
+  and one more zone that heats from the boiler (its heating % sensor and the
+  circuit select). The room entries keep minor version 3; the hot water entry
+  has its own layout (`hotwater_options`, `migrate_store` for the statistics).
+- **Modules.** HA-free: `boiler.py` (the burner observer), `hotwater_schedule.py`
+  (anchors, early window, full cycle due), `hotwater_judge.py` (when a run
+  stops, whether a buffer attempt helped), `hotwater_controller.py` (the
+  state machine), `boiler_stats.py` (counters, gas model, overlay events,
+  savings, the Store, `migrate_store`), `hotwater_options.py` (settings and
+  their checks), `parameters.py` (`HotWaterConfig`, `BoilerObserverConfig`,
+  `GasModelConfig`, `BoilerStatsConfig`). HA bridge: `hotwater_entity.py`
+  (`HotWaterManager`: the pipes, the commands, the retries, the watchdog,
+  persistence), `water_heater.py` (the entity), `hotwater_sensors.py`,
+  `hotwater_controls.py` (buttons, switches, numbers), `hotwater_flow.py`
+  (config and options forms), `hotwater_services.py`, `hotwater_base.py`,
+  plus `repairs.py`, `diagnostics.py`, `services.yaml`.
+- **The burner observer** (`boiler.py`): flame on when the flow rises at
+  least 2.25 °C/min over 60 s. A burn ends in a **cut-out** (fast: flow peak
+  at least 67.5 °C, a drop of at least 1.0 °C, flow - return under 8 °C; it
+  found 40 of 42 cut-outs in the recording) or **by the call** (the return
+  overtakes the flow by at least 1.5 °C within 120 s: the demand ended and
+  the boiler shut itself). Pipes older than 900 s make the observer stale,
+  and the controller falls back (below).
+  - **A pump slosh after a call is no flame** (fifth review, G;
+    `relight_guard_s`, 90 s): a climb that starts within 90 s of the last
+    burn's peak is not an ignition once the return has overtaken the flow
+    since that peak. When a call ends the zone valves shut and the pump's
+    overrun through the bypass sloshes the loop: 5 Dec 18:20:13 (flow 56.75
+    -> 59.4 -> 56.75, return 60.5 -> 54.9 -> 58.2, 2.69 °C/min) and 4 Dec
+    17:49:14 (3.3 °C/min), both 50 s after the peak of a burn whose call
+    ended; both were read as burns. The boiler waits 2.2-6.1 min after a
+    stop (its manual); the shortest recorded relight started 129 s after
+    the previous peak. A flame keeps the flow above the return, so a
+    flame-out seen while the flame still burns is never followed by the
+    wait (the next climb lights it again, tested); the plain "no ignition
+    within N s of a flame-out" rule would have made such a mistake last N
+    s. Rejected: confirming by the gap (4 Dec 14:55:26, a burn of the
+    recording, closes its gap within 60 s as a slosh does; relights after a
+    cut-out show gaps of 0.1-4 °C when seen), and a minimum peak or a
+    sustained rise (14:55:26 peaks at 46.3 °C). Not caught: a slosh after
+    a burn whose flow peaked more than 90 s before the call ended (a
+    plateau, as 5 Dec 20:06's), none recorded. The 4 Dec 12:16:48 hot-loop
+    "flame" (a pump start before any burn, in the recording's own burn
+    list) is unchanged. On 4-5 Dec the observer now finds 56 burns (the 57
+    of the recording but 12:21:38, inside the hot-loop start; the slosh at
+    17:49 had made up the count), every flame-on and flame-out of a real
+    burn at the same time as before; the burn after a slosh now counts its
+    `pause_s` from the real previous peak (4 Dec 18:46:40: 3377 -> 3496 s;
+    5 Dec 19:13:14: 3121 -> 3231 s), and the call-ended burn's `ended_by`
+    comes at its own time, 120 s after its flame-out, not at the slosh.
+  - **A cut-out needs the cut-out range**: `ended_by` is `"call"` when the
+    return overtook the flow, `"cut_out"` only when the flow reached
+    `cutout_peak_c` (67.5 °C), otherwise None (not known; the statistics
+    book it `unknown`, the judges and the buffer judge read nothing from
+    it, so S3 stops a run only at a real cut-out). Before, every burn the
+    return did not overtake was a cut-out (the 18:20 slosh at 59.4 °C, 4
+    Dec 13:58 at 52.6 and 5 Dec 03:59 at 67.3, the last two ended by the
+    call in the recording).
+  - **The new stream** (0.6 °C steps, about 20 s apart; evening of 5 Dec,
+    `tests/fixtures/pipes_2026_12_05_evening.json`, 17:15-20:53): 4 of 4
+    burns and 2 of 2 cut-outs found, none invented (one before the slosh
+    rule), labels right; flame-ons seen 35 s before to 34 s after the
+    ignition read from the curves (the 60-s slope's baseline), flame-outs
+    20-60 s after the end. A cut-out can be seen up to about 60 s after its
+    peak (19:41:13: the flow held within 0.6 °C of its peak for a minute,
+    so no report came), against the design's 19-50 s. The **store estimate** is a
+  loop-decay fit with tau 190 s of the return pipe, plus 1.5 °C: there is
+  no cylinder sensor, and hot water used since is not seen. **The return
+  under 54 °C is condensing**; the statistics split every burn by that and by
+  load (room heating, hot water, both: from the zones' heating %).
+- **Reheats.** Anchors 07:00, 14:00 and 21:00. A run may start up to 60 min
+  early, on a room's cut-out or a room burn already firing;
+  a late anchor still starts when at most 30 min late; an anchor is skipped
+  when a reheat ended within 90 min before it (also the minimum gap).
+  Rejected (design section 3, `decisions.md`): a **daily full cycle** (the
+  owner decided weekly; hygiene needs no daily soak, as the store is already
+  53-55 °C at the first cut-out), a **Tado backstop** block (owner: none;
+  the accepted risk is that while Home Assistant, Roomstat or the Tado cloud
+  is down nothing reheats the cylinder, which loses about 8 °C a day
+  unused), **shadow mode** (the controller goes live on its first release),
+  **bringing a run forward** or adding one after heavy use (capacity
+  between runs comes only from buffer runs and the Now button), **firing the
+  boiler through the hall thermostat** (`climate.home_home`: it can only
+  add a call, never gate one, it heats the unvalved hall radiator, and every
+  stop is followed by the boiler's anti-cycling wait), a **cylinder sensor**
+  (none fitted; the store is estimated at each stop and the next run's first
+  burn shows how much was used) and **stopping at a flow threshold** (on 5
+  Dec 02:55 the flow reached 68.3 °C during a modulation step ten minutes
+  before the real cut-out, with a 12 °C gap; the boiler's anti-cycling wait
+  follows any stop, so nothing is gained).
+- **When a run stops** (`hotwater_judge.py`, in order): S1 already full (the
+  gap at most 7.5 °C, the flow at its setting, the rise at least 2 °C/min,
+  only in the first 6 min, the first 90 s ignored); S2 efficient (flow at
+  least the setting + 1.0, gap at most 7.5, held 60 s, light runs only: an
+  adaptive rule drops it once the first burn reaches 30 min, a heavy use);
+  S3 the first cut-out; S4 the call ended; S5 the cap at 75 min (4500 s). No
+  flame within 10 min is retried once (the switch-on is sent again only if
+  the zone does not show it; otherwise the judges just wait 10 min more),
+  then handed back and booked as satisfied, the boiler's fault or the
+  commands' (see "A run with no flame"). A run is a Tado timer of 75 min (a full cycle 7200 s), so
+  a failure on our side ends it.
+- **The weekly full cycle** (default Sunday, the 07:00 run: `full_cycle_weekday`
+  6, `full_cycle_anchor`; every 7 days, `full_cycle_interval_days`): the
+  run carries on through the cycling and completes at the cut-out of a burn
+  after a hot-water-only pause of at least 300 s, or 3600 s after the first
+  cut-out. A cycle that does not complete stays pending and takes the next
+  run; it is overdue at the interval + 2 days (a warning and a repair).
+  The cylinder reaches 59-60 °C: the card and the water heater name it so
+  that the baby's bath is tested by hand that day (owner).
+- **Buffer runs** (`hw_buffer_lockout_min`, 30 min, the owner's choice): a
+  room heat-up with a likely cut-out (the flow near its peak, the room
+  boiler call alone) starts hot water to give the burner more to do. Judged
+  successful at 6 min, or when the return falls 4 °C at 3 min; no relight in 8
+  min; one attempt per heat-up episode; after an attempt a 30-min lockout
+  whatever the verdict. Each attempt and each room heat-up gets an **overlay
+  verdict** in the statistics.
+- **Away, vacation, off.** Away mode: runs "all" (the schedule as at home,
+  plus an arrival run when someone is due in 45 min or close and the last
+  reheat is over 4 h old) or "reduced" (one run every 12 h). **Vacation**
+  (the water heater's away mode): no runs; a full cycle on the way home.
+  **Off**: one `auto`, then at most the two verify re-sends (only while the
+  zone shows heat for the whole 5 min after it), then nothing (the schedule
+  being off, the cylinder cools); heat that comes after the zone was seen
+  without heat is the owner's and is left alone. No shadow mode and no Tado
+  off command are sent anywhere. A Tado schedule block is not seen by
+  Roomstat (it shows `auto`): the owner keeps the Tado hot water schedule
+  empty. An OFF the owner sets in the Tado app is respected (below).
+- **The owner's OFF in the Tado app** (fifth review MINOR 4; the zone
+  `off` with its overlay sensor on, `termination: TIMER` for a timed OFF,
+  seen live 5 Dec 21:15; `HotWaterManager.tado_held_off` from
+  `_sync_water_heater` and `_overlay_on`, `ControllerInputs.tado_held_off`,
+  the controller's `_held_off`, saved): while it lasts nothing is sent, no
+  switch-on (anchor, verify re-send, owed try, no-flame retry: the gate is
+  `_send_switch_on`) and no `auto` (`_begin_stop` closes the run without
+  one, a waiting hand-back is dropped in `_due_command`, Roomstat's own Off
+  sends none, `_advance_handback`). No early, join or buffer run starts.
+  A run whose time falls in it (`_Run.held_since`, saved) waits and starts
+  when it ends, until its deadline (`_held_deadline`: a scheduled run's
+  owed deadline, the next anchor less 90 min, at most 6 h; any other
+  run's retry window); past it, one line (`Hot water run given up: hot
+  water was switched off in the Tado app until its deadline …`), booked as
+  `mode_off` (not failed, no warning, no repair) and the 12-hour check does
+  the rest (it may fire: that is right). A run of ours that the zone has
+  not shown waits the same way, its switch-ons void (the app's off
+  overrode whatever landed). **Its own confirmed run** that the app's off
+  ends (`_hold_for_app`) is over: booked by what its judges saw as
+  `call_ended` (the judge's S4, "also the Tado timer or the app"), so not
+  a reheat (the cylinder may be short: the next anchor runs), no `auto`,
+  no re-send, one line. The **Now** and **Full cycle now** buttons are
+  refused: `hot water is switched off in the Tado app (end that off in the
+  app, or let its timer run out, then try again)` (a timer would end the
+  owner's explicit choice). Shown as the phase `tado_off` ("Off in the
+  Tado app" on the card and the state sensor) and an activity line when it
+  starts and ends; not a warning, no repair (the owner's doing). Without a
+  working overlay sensor (missing, unavailable) an `off` is read as no heat,
+  as before, and an anchor switches the zone on over it. Tests:
+  `TestTheAppsOffOnTheController`, `TestTheAppsOffThroughTheManager`.
+- **Timed mode** (the observer stale for `STALE_GRACE_S`, 300 s: so 20 min
+  of pipe silence, the observer's 15-min `stale_s` plus the grace, or 5 min
+  of a sensor reading unavailable or out of range): the controller cannot see
+  the burner, so it runs a 45-min timer at each anchor and a 100-min full
+  cycle; back to the observer when the pipes report again.
+- **A command's outcome: the zone's state is the truth, a call's result only
+  a hint** (third review B1, m2, m3, m4; 2.28.0). Home Assistant's Tado
+  services set the overlay and then await a full Tado refresh (several cloud
+  calls) before they return, so a call can time out, or raise, after its
+  overlay landed. Before this, a timed-out switch-on was "failed": the run
+  was never acked or judged and a scheduled run re-sent the 75-min timer
+  every 1-5 min for hours (the reviewer's replay: 83 switch-ons, 6 h of
+  continuous heat), and a timed-out `auto` was re-sent every step (39 times;
+  after Off it ended a timer the owner started 2 min later).
+  - **Three outcomes** (`OUTCOME_OK`, `OUTCOME_NOT_SENT`, `OUTCOME_UNKNOWN`;
+    `HotWaterManager._async_send` → `command_result`, a bool still reads as
+    ok / not sent): **not sent** (the water heater entity missing,
+    unavailable or unknown, `_heater_unavailable`: nothing went out; HA's
+    entity services skip such an entity without an error) is the only
+    certain failure; **unknown** is a call that was sent and timed out
+    (`HW_COMMAND_TIMEOUT_S`, **60 s**, not the rooms' 10 s) or raised, and a
+    command the manager never answered (`RESULT_TIMEOUT_S`, 120 s). Unknown is
+    handled as ok: the zone decides. `last_command` carries the outcome (the
+    water heater's `last_tado_command.outcome`).
+  - **A switch-on that was sent** (ok or unknown, `_note_sent`) makes the run
+    judged from that send (`_Run.live`, `first_sent_ts`; the judges are
+    restarted only on the first send after attempts that could not be sent,
+    `_go_live`, when they had seen nothing). **Confirmed** (`_confirm`, at the
+    start of every step) by the zone showing heat that is the run's own
+    (`_heat_is_new`, fourth review MINOR 5: heat already shown when the
+    series of switch-ons began, `_Run.heat_at_send`, from the last step or,
+    for a button, the zone read at the press, `request(tado_heat_shown=…)`,
+    may be the previous run's inside its hand-back's lag; it counts only once
+    the zone was seen without heat since the first send, `tado_off_seen_ts`,
+    or once `HW_STATE_LAG_S` has passed since it and the previous hand-back,
+    `stale_auto_ts`, is settled), or, for a kind that does not start at a
+    room's burn, a flame lit within `flame_confirm_s` (300 s) of a send
+    (`_flame_after`, fourth review MINOR 1: about 1 min to the flame, up to
+    3 min of anti-cycling, a minute for Tado; a burn later in the wait is
+    another caller's, such as the hall thermostat, which Roomstat sees only
+    as the extra zone) while no zone Roomstat knows of calls; for
+    `_ROOM_LOAD` kinds (join, early, buffer) only the zone's heat.
+    `_Run.confirmed_by` is "zone" or "flame". Once confirmed no switch-on is
+    sent again for the run: the retries and the verify stop. **No switch-on
+    is ever sent while the zone shows heat** (the verify and the no-flame
+    retry wait; the judges give the flame `no_flame_s` more). An unknown that
+    the zone then shows reads `Hot water switch-on: no answer within 60 s; the
+    zone shows heat, so it landed`.
+  - **Verify** (`_follow_up_switch_on`, after the judges are fed in the same
+    step, so no event is dropped): a sent switch-on not shown `verify_s`
+    (300 s, `HW_STATE_LAG_S`, tied to `OUTSIDE_LAG_S` by a test) after its
+    answer is sent again, only on a state that says no heat (None waits), at
+    most `verify_max_resends` (2) times per run; then the run is kept with
+    `switch_on_unconfirmed` (the `hw_commands_failing` repair) and no `auto`
+    for that alone. A run that ends never shown after its lag keeps the
+    warning until the next run starts. A room-load run that never showed is
+    not booked as a reheat and does not serve the next anchor. The manager
+    asks for one `homeassistant.update_entity` 30 s after every command it
+    sent (`_refresh_after_command`, a `CommandRefresher` of its own) and reads
+    the zone right after the call, unknown or ok.
+  - **Not sent**: the old retry schedule, only for this: every 60 s for 300
+    s, a scheduled run then every `command_retry_slow_s` (300) until
+    `min(anchor - min_gap_s, now + scheduled_retry_max_s)` (6 h), then given
+    up (`_check_giveup`, only for a run that is not judged). Every retry
+    first runs `_confirm` (heat shown from an earlier send ends the retries).
+    A judged run's re-send that cannot go out is retried in its own window,
+    then dropped with the warning; its judges end the run. The "keeps
+    failing: trying every 5 min until HH:MM" line is written only for a run
+    that is not judged (fourth review MINOR 2).
+  - **Owed: a scheduled run whose switch-ons Tado did not take** (fourth
+    review MAJOR 1; `_not_landed`, `_owe`, `_owed_give_up`). A real Tado
+    outage: the write raises (`UpdateFailed`) and the entity stays
+    available until a refresh fails (`CoordinatorEntity.available` is
+    `last_update_success`), which Roomstat's own refresh 30 s later does.
+    A write can also land and then raise: `set_zone_overlay` writes, then
+    `_update_zone` reads the zone and can raise (tado/coordinator.py,
+    2026.11), so an unavailable zone is weak proof (below). Until 2.28.0's fourth round such an anchor ended "no flame"
+    at 07:20 and the reheat waited 7 h. Now a `_SCHEDULED` run (anchor,
+    early, join, timed, arrival, the vacation's return; not the buttons or a
+    buffer attempt: the owner is there, or it was opportunistic) whose
+    switch-ons were all sent with an **unknown** outcome (none `ok`:
+    `_Run.any_ok` closes the path, as Tado took that write), none confirmed,
+    none out, is proved not landed when the zone is **unavailable**
+    (`ControllerInputs.tado_unavailable`) or shows **no heat in a state
+    reported after the last switch-on's answer** (`tado_state_ts`, HA's
+    `last_reported`, which every write moves, an unchanged state's included,
+    core.py `async_set_internal`; `_Run.last_answer_ts`) **with the zone's
+    overlay sensor not on** (`_no_heat_reported`, fifth review MINOR 6: an
+    overlay that is on has taken something, whatever the mode shows; an
+    overlay sensor missing or unavailable is read as before). A state reported
+    before the answer, or a zone whose reports stopped (frozen), never proves
+    it: the run keeps the rules above (re-sends after the lag, the bound of
+    5, `switch_on_unconfirmed`). Proved, the switch-ons are booked as not
+    landed (`_Run.unlanded`; `sent` goes back to 0, so `switch_on_max_sends`
+    keeps its meaning for switch-ons that may have landed), the run is no
+    longer judged (`live` False: no "no flame" while nothing is on), and it
+    is tried again a minute after the last try for the first
+    `command_retry_for_s` from its first switch-on (`owed_first_ts`,
+    `_pace_base`), then every `command_retry_slow_s`, until its deadline
+    (`owed_until_ts`, fixed at the start: `min(next anchor - min_gap_s,
+    start + scheduled_retry_max_s)`). A try that lands (the zone shows heat,
+    or a flame within the window) starts the reheat with judges fresh from
+    that send (`_go_live`). **The bound** `owed_max_sends` (77 = the 5 of
+    the first window + 72 at the slow pace over the longest deadline, 6 h;
+    a test keeps it so) counts per anchor run, saved. At the deadline or the
+    bound: one warning line (`WarningLine`, logged at warning: `Tado did not
+    take any of N tries since 07:00: run given up`), `COMMAND_FAILED`, the
+    `switch_on_not_taken` warning (the `hw_commands_failing` repair) stays
+    until a switch-on of any run is confirmed (or hot water goes to Tado:
+    Off, vacation), and the 12-hour check does the rest. Lines: `Tado did not
+    take it (the zone shows no heat after the call: …); trying again` once,
+    `keeps failing: trying every 5 min until 12:30 (Tado did not take the
+    switch-on)` at the slow pace, and `…, so it landed (after 12 not
+    taken)`. Meanwhile the phase is `calling` with the reason `Tado has not
+    taken the switch-on: trying again until 12:30` (`the switch-on could not
+    be sent: …` for one not sent), and **Now** answers `Tado has not taken
+    this run's switch-on; it is tried again until 12:30` (fifth review
+    NOTE 2; until then "waiting for the flame" and "already running"). The
+    state sensor's `calling` reads "Switching on". A restart keeps it (`unlanded`, `owed_*`, `any_ok`,
+    `last_answer_ts`, `unavailable_sends`), and a run that is not judged (owed, or never sent)
+    is not ended "at its cap" by a restart however late (no Tado timer
+    runs: `_resume_run`, `timer_running`; until this round a restart 75 min
+    after a run whose switch-on could not be sent lost the anchor). A save
+    from the previous build reads a judged run as `any_ok` (its old rules).
+    **Unavailability alone is weak proof** (fifth review MINOR 1,
+    `_Run.unavailable_sends`, `_flame_sends`): the switch-ons booked as not
+    landed on the zone's unavailability alone still take a flame lit within
+    `flame_confirm_s` (300 s) of them with no zone calling as their own, so
+    the run is confirmed by it, judged from that flame (the judges join the
+    burn under way), booked as a reheat when it stops, and no further
+    switch-on goes out; a state reported after the answer that shows no
+    heat proves them not landed after all (forgotten). The reviewer's probe
+    (the write lands, its zone read raises, the zone unavailable for 60 or
+    90 min): 60 min ran unjudged to the cap; 90 min lost the reheat, sent a
+    second switch-on onto a full cylinder at 08:35 and raised `hw_no_flame`
+    on a healthy boiler. Now every case ends at the cut-out (07:2x), one
+    switch-on, booked, the line `…, so it landed (the zone went unavailable
+    after the call: it was its read that failed)`. A send proved by a
+    report is still never confirmed by a flame near it.
+    Measured on the rig (the house model burns while our timer is on):
+    outages from 06:55 of 15 / 45 / 180 min give the reheat at 07:14 / 07:44
+    / 09:59 with 7 / 13 / 40 switch-ons (API errors, entity available),
+    07:15 / 07:45 / 10:00 with 2 (the entity unavailable after the first
+    call) or 1 (unavailable from before). Tests:
+    `tests/test_hotwater_review4.py`, and the second review's API-error
+    tests restored in `test_hotwater_review.py`.
+  - **The bound** (`switch_on_max_sends`, 5: the first, two verify re-sends,
+    the no-flame retry and one for a restart that cut a call short): every
+    sent switch-on counts (`_Run.sent`, saved), not-sent ones do not; at the
+    bound `_send_switch_on` sends none more, `switch_on_limit` (warning and
+    repair, kept until the next run starts), and the run ends by its rules or
+    its Tado timer.
+  - **The hand-back** (`_auto_result`, `_check_verify`): an `auto` that was
+    sent (ok or unknown) closes the stop; it counts as taken once the zone is
+    seen without heat at or after the send (`tado_off_seen_ts`); only heat
+    shown for the whole `verify_s` since sends it again, at most twice, then
+    `stop_unconfirmed`; never once per step. Not sent: retried every 30 s
+    until the run's Tado timer would end it (`stop_failed`).
+  - **Saved** (m4): `_Run.sent`, `first_sent_ts`, `last_sent_ts`,
+    `verify_until_ts`, `sending_ts` (set at the send, so the save before it
+    carries it: a restart reads a call that was out with no answer as unknown,
+    `_resume_run`), `unknown_error`; the controller's `verify` (the
+    hand-back's check: while it is kept the zone has not been seen without
+    heat since its `sent_ts`), `verify_resends`, `stop_unconfirmed`,
+    `switch_on_unconfirmed`, `switch_on_limit`. A save from the previous build
+    loads with safe defaults: `acked` → `live` with one send, no check
+    pending, no warning; a run acked but unconfirmed gets its check re-armed
+    a lag from the restart; a run not acked reads as one send at its first
+    try with an unknown outcome.
+  - A stale anchor (a clock step or an outage of over 400 anchors) is skipped
+    (`_sync_anchor`). The manager's worst case, the pacer's queue (5 s for
+    each of four rooms and this one) plus the 60-s call, is under the 120-s
+    result timeout; pipe reports that come during a call are fed to the
+    observer at once and their steps run in order after it (tested).
+  - Tests: `tests/test_hotwater_review3.py` (below), and
+    `TestConfirmingASwitchOn`, `TestARoomsFlameIsNoProofOfTheSwitchOn`,
+    `TestAHandBackIsNotSentOverSomeoneElsesHeat` (`test_hotwater_controller.py`),
+    `TestTheCloudsLag`, `TestTheRefreshAfterACommand`
+    (`test_hotwater_review2.py`, the rig's `state_lag_s` / `never_shows`).
+- **A run with no flame: satisfied, the boiler's fault, or the commands'**
+  (fourth review MAJOR 2 and MINOR 3; `_no_flame_outcome`,
+  `_account_no_flame`, `RunSummary.outcome`). The cylinder has its own
+  thermostat (at or above about 60 °C: on 5 Dec the boiler was still called
+  at a 59.6 °C store); ordinary runs stop at about 53-55 °C, the weekly full
+  cycle reaches 59-60 °C, so a zone that shows the switch-on while the
+  boiler never fires can be a satisfied cylinder only right after a full
+  cycle (the owner's thermostat is set at 60-65 °C). A run that ends `NO_FLAME` (two `no_flame_s` windows: the zone
+  is on 20 min, then handed back; no second switch-on while it shows heat) is
+  - **satisfied** when the zone confirmed it (`confirmed_by == "zone"`) and
+    the last completed run (`last_run_result`, saved) was a **completed
+    weekly full cycle** (fifth review MINOR 3: `last_reheat` is the full
+    cycle, `last_full_cycle_ts`) that ended at most `satisfied_max_age_s`
+    (9 h: one anchor interval, 7 h, plus the early window and a late
+    start's margin) ago. The cylinder's thermostat is set at 60-65 °C and an
+    ordinary run stops at about 53-55 °C, so after an ordinary reheat the
+    cylinder always asks: a run with no flame then is `no_flame` at once.
+    Line `the cylinder did not ask for heat (full cycle 6 h 4 min ago):
+    nothing to do`; no
+    warning, repair or notification; the anchor is served; not a reheat
+    (`last_reheat`, the skip rule, the 90-minute gap, the arrival's age and
+    the store estimate are unchanged, so a "Now" pressed after it is not
+    refused and the next anchor runs; no buffer lockout, which is for a
+    failed buffer attempt); `last_satisfied_ts` (saved) counts **once** as
+    proof for the 12-hour check (`_no_reheat`: the later of it and the last
+    reheat); counted in `satisfied_today` / `satisfied_total` (the water
+    heater's `satisfied_runs_today`, `last_satisfied_at`, diagnostics) and in
+    the statistics' runs (`outcome`). Never two in a row: the run after one
+    is judged on its own result.
+  - **satisfied_again**: a run asked for by hand (`_BY_HAND`: Now, Full cycle
+    now) right after a satisfied run, within the age: the same cylinder;
+    neither a fault nor proof, and `last_run_result` is left as it was (the
+    next scheduled run is still the one that finds a dead boiler).
+  - **no_flame**: the zone showed it and none of the above: `the zone
+    switched on but the boiler did not fire` (a warning line), the
+    `no_flame` warning and the `hw_no_flame` WARNING repair (its text: the
+    boiler's display, the cylinder thermostat, the zone valve), the problem
+    sensor; kept until a real reheat; **not** counted towards `runs_failing`
+    (the commands were taken) and no proof of hot water.
+  - **unseen**: the pipe sensors were stale during the run (`_Run.blind`):
+    a flame may have come unseen; nothing is changed.
+  - **unconfirmed**: the zone never showed it: the commands' problem, as
+    before (`consecutive_failed_runs`, `runs_failing`, `switch_on_unconfirmed`).
+
+  Timelines (rig, `TestASatisfiedCylinder`): Sunday's full cycle at 07:00,
+  14:00 satisfied (zone on 14:00-14:20), 21:00 a reheat: nothing raised all
+  day. A boiler that dies at 10:00 after a good ordinary 07:00 run (reheat
+  07:1x): the first visible sign is the 14:00 run's end, 14:20, `no_flame`
+  and its repair (until the fifth review 14:20 read as satisfied and the
+  sign came at 21:20); the 12-hour notification 12 h after the 07:1x
+  reheat; nothing cleared until the next real reheat. The reviewer's worst
+  case (dies at 14:30 after a real 14:00 reheat): 21:20, not 07:20 the next
+  day. A save from the previous build reads `last_run_result` as a
+  reheat when one is booked and no run has failed since, else none.
+- **Overlay sensor** (`_overlay_termination`): an unknown termination is
+  MANUAL after `OVERLAY_UNKNOWN_GRACE_S` (180 s), so an outside heat is
+  handed back (about 75 min); a warning once, and the `hw_overlay_sensor`
+  repair after 5 min.
+- **Vacation is armed by an absence** (`_vacation_armed`, `arm_vacation`):
+  set when someone_home is False, or None with a valid arrival;
+  `_due_for_return` needs it; persisted (`vacation_armed`). Vacation
+  switched on at home stays on. `request()` during vacation is refused
+  with a message.
+- **Optional parts never stop the controller** (`_optional`, `_error_once`):
+  the controller steps first, then statistics ("statistics (sample)", "(run
+  summary)", "(rooms)"), the water heater state and rooms; each failure is
+  logged once per distinct error with a traceback, an activity line, the
+  problem sensor and the `hw_statistics_failing` repair. Sensors'
+  `native_value` log the same way (`_failure`). A step that raises does
+  not reset the watchdog clock. The listener parts ("pipe report", "input
+  change", "meter reading", "zone change", "room change") log the exception
+  itself, and their failure is forgotten on the next success (`_part_ok`), so
+  a new failure after one that worked is logged again.
+- **Stalled from a monotonic clock, no reheat from the wall clock** (second
+  review N1, third review). `HotWaterController.warnings_at(now,
+  step_failing=…, mono=…)`, read by
+  `manager.controller_warnings()` (the repairs, the notification, the problem
+  sensor, the water heater's `warnings`, diagnostics): `stalled` when
+  `watchdog_s` (600 s) passed with no completed step (`_not_stepping`,
+  `_mono_age`: on the manager's monotonic clock, `HotWaterManager.monotonic`,
+  `ControllerInputs.mono`, `watchdog(now, mono)`; counted from the last step,
+  or from when the controller was first asked on that clock), so a step of
+  the wall clock (either way, any size: a machine setting its time from the
+  network after boot) never makes `stalled`, the `hw_stalled` repair or the
+  watchdog's hand-back by itself; or
+  the step is failing (`"step" in manager._failing`): the `hw_stalled` ERROR
+  repair, the problem sensor on, and it clears itself. `no_reheat` is
+  `_no_reheat(now)`: 12 h from the later of the last reheat and the time the
+  controller was last alive, whether or not a step completes, so a failing
+  step cannot hide it (`last_reheat` is only set by a completed step). The
+  watchdog callback runs `_check_repairs` first, then takes the manager lock
+  with a timeout (`WATCHDOG_LOCK_TIMEOUT_S`, `HW_COMMAND_TIMEOUT_S` + 30 s:
+  a drain holds the lock through a command, which may take the pacer's queue
+  and the 60-s call); without the lock it acts anyway and logs once. The
+  12-hour no-reheat check and the anchors stay on the wall clock (a forward
+  step of days may raise no-reheat at once; that is the wall clock's
+  business). Tests: `TestAStepThatKeepsFailingIsVisible`,
+  `TestTheWatchdogAndTheLock` (`test_hotwater_review2.py`),
+  `TestAWallClockStepIsNoStall` (`test_hotwater_review3.py`).
+- **Recorder rules.** HA writes a row when the state or ANY attribute
+  changes; `_unrecorded_attributes` only keeps the blob out of the
+  database, so unrecorded attributes are no cure. Daily counters count
+  closed burns only (`stats.today(live=False)`), **each booked wholly to the
+  day it ends on** (second review N8: gas, minutes and the longest burn;
+  third review m1: its cut-out too, `_on_event`'s ENDED_BY, which comes
+  after the flame-out; a start to its flame's day), so a day that has reset
+  never grows; a burn in progress is counted, provisionally, on the day it is
+  in (`live=True`; `TestMidnight`). The card's minutes come from
+  `run_first_burn_started_at` (the first flame's time, fixed for the burn, so
+  it writes one row when the burn starts and none as it goes on) and
+  `run_full_cycle` (fixed per run); the held `run_first_burn_min` is the
+  card's fallback. The water heater holds
+  `run_first_burn_min`, `fill_gauge_pct`, `store_estimate_c` for
+  `VOLATILE_REFRESH_S` (300 s) or until (phase, run kind, run start)
+  changes; the store estimate sensor rounds to 0.5.
+  `gas_measured_last_interval` has no device class. Test: an hour with
+  burns and a run, with a ceiling of rows per entity
+  (`tests/test_hotwater_review.py`).
+- **State ownership.** The manager has its own Store
+  (`roomstat.hot_water_state`: mode, vacation, the controller's state and
+  the activity log), started at entry level (`async_start()` after the
+  platforms), so it runs with the water heater entity disabled; the entity is
+  a view. It is the only place the state is kept: the water heater entity has
+  no restore-state extra data for it (the 2.28.0 docs said it did; they were
+  wrong). **Saved, awaited and contained** (second review N2,
+  `_async_save_state`): at the end of `async_start` (so a newer save copied
+  aside is replaced at once, `test_a_start_writes_this_versions_state_at_once`),
+  **before a command is sent and after its result**, when a run ends, when
+  the mode or vacation changes, when the vacation's armed state changes or
+  a vacation ends, every 5 ticks, on unload, and on
+  `EVENT_HOMEASSISTANT_STOP` (Home Assistant does not unload entries when it
+  stops, so `async_stop` does not run then; the statistics are saved on that
+  event too). A crash therefore finds a run, the Sunday full cycle or a
+  command's result as they were at the last command. The statistics use
+  `async_delay_save`, which Home Assistant writes after its delay or at the
+  final write of a normal stop (a crash loses it); the test stub's Store
+  does the same on the rig's clock (`Rig.crash()` sees only what was written,
+  `Rig.ha_restart()` runs the stop event and the final write without
+  unloading). A failed write (disk full, data that will not serialise) is
+  caught and logged by Home Assistant's Store itself, on every write; it
+  never reaches `_async_save_state`, so Roomstat cannot show it. What
+  `_async_save_state` catches (anything `async_save` itself raises) is
+  logged once per distinct error. Tests: `TestARunSurvivesARestartAtAnyMoment`,
+  `TestTheStubStoreIsHonest`.
+- **Malformed saved data starts fresh** (second review N5). Whatever the
+  state Store, the controller's save, the log or the statistics Store hold
+  (`except Exception`, never `BaseException`; `HotWaterController.restore`,
+  `BoilerStats.from_store` per section, `async_start`'s own reads, a vacation
+  only on a real `True`), that part starts fresh with one warning and one
+  activity line, and `async_setup_hot_water` does not raise because of saved
+  data. A file written by a **newer major version** is not read and is not
+  overwritten (fourth review MINOR 7): Home Assistant's `Store` raises
+  `UnsupportedStorageVersionError` before any migrate function runs
+  (helpers/storage.py, 2026.11: `data["version"] > max_readable_version`,
+  which defaults to the Store's version), so `_async_load_one` catches it
+  and copies the file as it is on disk (`store.path`, read and written in an
+  executor job, `_copy_storage_file`: a temporary file renamed over the
+  copy, so a later one replaces it) to the same name + `.newer`
+  (`NEWER_SUFFIX`), with one warning and one activity line; that part starts
+  fresh. A downgrade that is undone finds it there. The harness's stub Store
+  raises as Home Assistant does (it used to call the migrate function, so
+  the earlier copy aside passed tests and never ran in Home Assistant), and
+  the rig keeps Store files on disk (`FakeHass.write_storage_file`,
+  `config.path`). Tests: `TestMalformedSavedState`,
+  `TestANewerVersionIsKeptNotOverwritten`, `TestOneBadSectionIsTheOnlyOneLost`,
+  `TestANewerStoreFile`.
+- **Deleting the entry deletes what it saved** (second review N6):
+  `async_remove_entry` for the hot water kind calls
+  `async_remove_hot_water_data`, which removes `roomstat.hot_water_state`,
+  `roomstat.boiler_stats` (the statistics and the gas meter readings) and the
+  two `.newer` keys with `Store.async_remove()`, each contained. Adding the
+  entry again starts fresh. A room entry's removal is unchanged. Unloading
+  (disable, reload) removes nothing. Test: `TestDeletingTheEntry`.
+- **The water heater serves the native temperature API** (fourth review
+  MINOR 6, as `climate.py` since 2.23.0): `_attr_native_temperature_unit`.
+  HA 2026.11's `WaterHeaterEntity` serves `_attr_temperature_unit`,
+  `temperature_unit` and the other old temperature names through
+  `DeprecatedEntityAttr` / `DeprecatedEntityProperty` (a warning at every
+  start for a custom integration, gone in 2027.11, when
+  `native_temperature_unit` would raise and the final `state_attributes`
+  could not be written). `state` is final and is `current_operation`
+  (`auto` / `off`); with no temperature feature the temperatures are None
+  and `min_temp` / `max_temp` are 110 / 140 °F in °C. The harness's
+  `WaterHeaterEntity` has the base's `state`, `state_attributes`,
+  `capability_attributes` and min/max, reads them at every write, and refuses
+  a subclass that provides an old name or overrides a final member. Don't
+  bring the old names back. Tests: `TestTheNativeTemperatureAPI`.
+- **Listeners.** Every listener passed to HA must be a `@callback` or a
+  coroutine function, or HA runs it in an executor thread. The harness
+  stub and `hotwater_rig` refuse others (`require_loop_safe`), and an AST
+  test walks every registration.
+- **Other.** The options flow keeps options the form does not show
+  (`options_from_form(previous)`). A naive gas reading `at` is read in
+  HA's time zone (`reading_timestamp`; tested with Home Assistant in
+  Pacific/Auckland and the process in Los Angeles, `TestTheGasReadingTimeInAnotherZone`).
+  The `hot_water_run` service is refused during a vacation, and its
+  description in `strings.json` / `translations/en.json` says so.
+- **Commands (details).** Only `tado.set_water_heater_timer` (`time_period` as
+  HH:MM:SS, and `temperature` if the zone shows one) and
+  `water_heater.set_operation_mode auto`. **A MANUAL off is never sent.**
+  **API cost** (fourth review NOTE 0, Tado 2026.11.0): one command is the
+  overlay write, a zone read (`_update_zone`), one or two full refreshes
+  (debounced, 10-s cooldown; "9 + zones" calls each) and Roomstat's own
+  refresh 30 s later: about 30-35 Tado calls with 7 zones before any trim.
+  Each call has 60 s (`HW_COMMAND_TIMEOUT_S`). Retries only for a call that
+  could not be sent: a switch-on every 60 s for 300 s; the `auto` every 30 s
+  (see "A command's outcome"). The watchdog (600 s on the monotonic clock,
+  its own 60-s timer) warns and hands the zone back when no cycle ran (it
+  checks the repairs first and takes the manager lock, see "Stalled"). Never
+  raises: errors are logged once per distinct error. `manifest.json` has no
+  `after_dependencies` (third review m6: `["tado"]` made every room wait for
+  Tado's setup at boot); a Tado entity that is not there yet is a command
+  not sent, retried, and the run starts once it appears.
+- **Persistence.** Two Stores only (nothing rides in the water heater's
+  restore-state extra data): `roomstat.hot_water_state` (version 1: the
+  mode, vacation, the controller's state (the run, the full cycle pending,
+  the lockout, the last reheat and stops, `vacation_armed`) and the activity
+  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 1,
+  `migrate_store`): the day's counters, long-term totals, the gas model's
+  readings and calibration, the overlay events and the savings. A reload
+  keeps both; see "State ownership" for when they are written, and "Malformed
+  saved data" and "Deleting the entry" for what unreadable and deleted mean.
+- **The gas model** (`GasModelConfig`): power = clamp(0.78 kW/K x flow-return
+  gap, 6.3, 25.6) kW. On three recorded meter spans it gave 3.85 / 8.1-8.4 /
+  1.7-1.8 kWh against 3.9 / 8.1 / 1.95 on the meter. 11.2 kWh/m3, 6.84 p/kWh.
+  The meter readings the owner types in (a helper, or
+  `roomstat.add_gas_meter_reading`) calibrate it: an interval needs at least
+  6 h, 5 kWh and 90 % pipe coverage; the factor is the median of the last
+  10 ratios, clamped 0.7-1.4; a jump over 30 m3 needs `force`; seven seed
+  readings are in the code. Cooking is absorbed in the factor. **Control
+  never uses the factor**, only the displayed gas.
+- **Overlay verdicts** (`boiler_stats.py`): the baseline is the median of the
+  last 5 stand-alone heat-ups within 0.5 °C of the deficit (at least 3),
+  else the 5 Dec 06:00 living room (11 burns, 10 cut-outs, 27 min and 83
+  min of no flame, 20 % condensing, 133 min). Verdicts: Overlay helped, No
+  better, Worse, Alone, Too short to judge. **Saving against the old Tado
+  schedule:** 2.5 - 1.1 kWh per window run, plus 0.275 (S1) or 0.5 kWh (S2)
+  on those stops; the expected saving is 2-6.5 kWh a day (central 4).
+- **Entities** (four devices: Roomstat hot water, Roomstat boiler, Roomstat
+  gas, Roomstat): the water heater `water_heater.roomstat_hot_water` (its
+  `phase`, `next_run_at`, `run_first_burn_min`, `warnings` attributes are
+  what the room card reads), sensors for the store estimate, the run, the
+  burner and the day's statistics, binary sensors for the pipes and the
+  burner, Now and Full cycle now buttons, services `roomstat.hot_water_run`
+  and `roomstat.add_gas_meter_reading` (registered in `async_setup`), the
+  Activity sensor as a room's. Counters that reset at midnight are
+  measurements with long-term statistics (a burn over midnight is booked
+  wholly to the day it ends on); the recorder keeps no per-cycle rows (the
+  attributes that move are unrecorded). **The card's figures:** `Heating · N
+  min` is worked out in the card from `run_first_burn_started_at` (falling
+  back to `run_first_burn_min`), and a full cycle is named from the moment its
+  run starts from `run_full_cycle` (`Full cycle · switching on`, `Full cycle ·
+  9 min`; `test_card_status.py`). `CARD_VERSION` stays 1.6.0.
+- **Repairs:** pipe sensors silent, commands failing (calls that could not be
+  sent, three in a row (`consecutive_command_failures`; forgotten, fifth
+  review MINOR 2, once the zone reads available again and the controller
+  has nothing owed, failing or waiting to be sent, `commands_settled`, at
+  the end of a step: until then it stayed until the next command, 07:27 to
+  14:00 in the reviewer's probe) or a run's switch-on, a switch-on or hand-back the
+  zone never showed: `switch_on_unconfirmed`, `stop_unconfirmed`, the bound
+  reached: `switch_on_limit`, a scheduled run's switch-on Tado did not take:
+  `switch_on_not_taken`; a call that timed out and whose zone then
+  showed it is no failure), the boiler did not fire (`hw_no_flame`, warning:
+  the zone showed a switch-on, no flame, no fresh reheat before it), a
+  stalled controller (error), a missing entity (with
+  the fix flow), a full cycle overdue, no reheat for 12 h (with a
+  notification; error). The hot water entry's diagnostics leave the
+  absolute gas meter readings out (`tests/test_hotwater_diagnostics.py`).
+- **Known limits and open questions** (design section 12): no cylinder
+  sensor, so the store estimate is blind to use since the last stop; the
+  pipes recorded are 25 h of one day, so the cut-out and call rules are
+  fitted to it and need the first weeks live to confirm (S2's threshold, the
+  buffer's success time, the condensing share); the gas model is judged on
+  three spans; a cooking hob on the meter spoils a reading; the Tado
+  integration's timer command is the only way in and its API quota counts;
+  the full cycle's 59-60 °C is a scald risk (test the water). `strings.json`'s
+  `add_gas_meter_reading` `force` text says a reading going backwards is
+  also let through; the code lets only a jump through (a backwards reading is
+  still refused): the text is wrong, the code is as designed.
+- **Tests:** `tests/test_boiler_observer.py` (the recording replayed,
+  synthetic pipes), `test_hotwater_judge.py`, `test_hotwater_schedule.py`,
+  `test_hotwater_controller.py` (the day replayed through the controller),
+  `test_hotwater_parameters.py`, `test_hotwater_setup.py` (settings, forms,
+  strings, services), `test_hotwater_entity.py` (the real manager on
+  `tests/hotwater_rig.py`: a simulated Tado and boiler),
+  `test_hotwater_platforms.py` (the entities), `test_hotwater_repairs.py`,
+  `test_hotwater_diagnostics.py`, `test_boiler_stats.py` (counters, gas model,
+  overlay events, savings, the Store; `TestMidnight`: a burn over midnight
+  booked wholly to the day it ends), `test_migration.py` (a room entry is
+  untouched), and the card's hot water line in `test_card_status.py` (the
+  minutes from `run_first_burn_started_at`, the full cycle named at once).
+  The second review (`tests/test_hotwater_review2.py`, on a rig whose Store
+  writes a delayed save only after its delay, with `state_lag_s` /
+  `never_shows` for a lagging cloud, `crash()` / `ha_restart()` / `restart()`
+  and a Store that emulates versions): the stub Store, a run surviving a
+  restart or crash at any moment (anchor, Sunday full cycle, right after the
+  ack, saves before and after a send, the stop event), a failing step shown
+  as stalled and the 12-hour alert from the clock, the watchdog and the lock,
+  the cloud's lag (200 s sends one switch-on, 320 s a second, a button run
+  that never shows with and without a flame), the refresh after a command,
+  malformed saved data and a newer Store version, deleting the entry, the
+  card's attributes, a listener part's failure logged again, the vacation's
+  return across a restart, the gas reading's time zone, and the `hot_water_run`
+  description. The controller's own: `TestConfirmingASwitchOn`,
+  `TestARoomsFlameIsNoProofOfTheSwitchOn`,
+  `TestAHandBackIsNotSentOverSomeoneElsesHeat`,
+  `TestTheNewRunFieldsAreSaved` in `test_hotwater_controller.py`.
+  The third review (`tests/test_hotwater_review3.py`): the three outcomes,
+  the zone confirming (and a flame with no room calling, not one while a
+  room calls or lit before the send), the judges from the first send (m2,
+  m3), an unknown outcome waiting for the state, the bound, the hand-back
+  (unknown, Off and vacation, the watchdog's, not sent), every run kind
+  (button, full cycle, arrival, buffer, early, join, timed, the vacation's
+  return), what a restart keeps (m4, a previous build's save, a call cut
+  short), through the manager (a call that lands and times out or raises,
+  one that raises without landing, an `auto` that times out, Off with the
+  owner's timer after it, not sent, the 60-s timeout, a slow call with pipe
+  reports and the watchdog meanwhile), the recorded day under each fault
+  (P9), Tado loading late (m6), a step of the wall clock, a cut-out over
+  midnight and a restart in a burn (m1), and the two mutation survivors
+  (`step_failing` at once, the save at the end of the start). The rig's
+  `landed_then`, `set_zone_available`, `jump_wall` and `mono`.
+  The fourth review (`tests/test_hotwater_review4.py`, with a small boiler
+  model, `House`, and a bench that gives the zone's report time,
+  `FreshBench`): the outage table (15 / 45 / 180 min, API errors with the
+  entity available, unavailable after the first call, unavailable from
+  before), the owed path's lines, bound, deadline, kinds, save and a restart
+  (also more than 75 min in), a frozen zone and an `ok` answer that keep the
+  old rules; the satisfied cylinder's timelines (i)-(vi), never two in a
+  row, the 12-hour proof once, the 20 minutes on; a flame only near a send;
+  stale heat (an anchor and a button after a stop, landing or not, a buffer);
+  the water heater's native API; a newer Store file copied aside.
+  The fifth review (`tests/test_hotwater_review5.py`, with `SlugHouse`, the
+  house with the pump's slug before the flame, and `OverlayBench`, a bench
+  with the overlay sensor and the app's OFF): a write that landed while the
+  zone is unavailable (20 / 60 / 90 / 180 min, the flame confirms it, the
+  window, a later report as proof, a save), the commands repair clearing
+  when Tado is back (the reviewer's timeline, a failure that goes on, not
+  while a run is failing or owed), satisfied only after a full cycle (the
+  reviewer's worst case), a room's flame never confirming an early, join
+  or buffer run, the app's OFF (an anchor in it, the deadline, no early,
+  join or buffer run, an unconfirmed run, its own confirmed run, a waiting
+  hand-back, Roomstat's Off, the buttons, a save; through the manager in the
+  live shape at an anchor, on the owed path, mid-run, the buttons and with
+  no overlay sensor), an overlay that is on is no proof, and an owed run's
+  texts. `tests/test_boiler_observer.py`: the evening of 5 Dec
+  (`pipes_2026_12_05_evening.json`, `expected_burns` from the replay
+  report's truth table), the pump slosh after a call (and a flame-out seen
+  while the flame burns on, lit again at once), the cut-out range.
+
 ## Brand assets
 
 - Home Assistant (2026.3+) loads the integration logo locally from
@@ -2577,6 +3303,9 @@ ruff check .
   bedroom's 15–18 Nov 2026 replayed; through the entity: a stale trial's
   line, a fresh one carried on, a new configured Kp or braking time as a
   line after "Started").
+- The hot water entry's tests (2.28.0) are listed under "Hot water and
+  boiler statistics"; `tests/hotwater_harness.py`, `hotwater_replay.py`,
+  `hotwater_rig.py` and `vol_stub.py` are their helpers, not test modules.
 - `tests/test_preset_numbers.py` (2.21.0: the preset temperature numbers
   step and store tenths, as the thermostat does; a step of 0.5 refused a
   Comfort of 20.6 in the UI).
@@ -2593,7 +3322,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md`. The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.0; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

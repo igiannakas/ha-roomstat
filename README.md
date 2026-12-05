@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.27.6-blue)
+![Version](https://img.shields.io/badge/version-2.28.0-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -216,8 +216,22 @@ changes.
     3 hours, so the room does not run short when it heats again;
   - a Boost saved by the window or presence logic comes back as Comfort.
 
+**Hot water and boiler**
+- **Hot water control.** Add one **Hot water** entry for the house and
+  Roomstat runs the Tado hot water zone from the boiler's own pipes: three
+  reheats a day, each started up to an hour early when a room is making the
+  boiler cycle, each ended when the cylinder stops taking useful heat instead
+  of cycling on until a timer ends; hot water as a buffer when a room's
+  heating makes the boiler cut out; a weekly full cycle to about 60 °C;
+  away, vacation and an off switch. See [Hot water](#hot-water).
+- **Boiler statistics.** From the same two pipe sensors: burns, starts and
+  cut-outs, condensing and non-condensing time split by room heating, hot
+  water and both, a gas estimate calibrated by the meter readings you type
+  in, and a verdict on every room heat-up with and without hot water.
+
 **Dashboard**
-- A room card comes with the integration. See [Dashboard card](#dashboard-card).
+- A room card comes with the integration, with an optional hot water line.
+  See [Dashboard card](#dashboard-card).
 
 **Renamed**
 - New name and internal ID (`roomstat`). Rooms set up in Tado X Proxy aren't
@@ -239,9 +253,10 @@ Roomstat needs Home Assistant 2026.11 or later (since 2.23.0).
    `https://github.com/igiannakas/ha-roomstat` as an **Integration**.
 2. Download **Roomstat** and restart Home Assistant.
 3. Go to **Settings → Devices & services → Add integration → Roomstat**.
-4. Pick the radiator thermostat (for V3+, the one from HomeKit Device), a
-   temperature sensor in the room, and a name. Add one entry per radiator
-   thermostat.
+4. Pick **Room**, then the radiator thermostat (for V3+, the one from
+   HomeKit Device), a temperature sensor in the room, and a name. Add one
+   entry per radiator thermostat. Hot water is one more entry: see
+   [Hot water](#hot-water).
 
 Everything else is under **Configure** on each entry.
 
@@ -508,6 +523,231 @@ The 800 m and the near-home radius are Home ETA's.
   19.4 °C` while it heats; `Away · nobody home` otherwise. Once someone is
   counted home: `Home · Day in <1 min` until the home delay ends.
 
+## Hot water
+
+Roomstat can run the Tado hot water zone, reading the boiler's flow and
+return pipes to see what the burner does. It is one entry for the house:
+**Add integration → Roomstat → Hot water**.
+
+**It needs**
+- The Tado **hot water** entity (a `water_heater`, from the Tado
+  integration).
+- Two temperature sensors on the boiler's **flow** and **return** pipes,
+  reporting the water temperature. Roomstat expects the real temperature, so
+  apply any correction in the sensor's own device, not in Home Assistant. One
+  that reports each half degree of change within 20 seconds is enough.
+- The Tado hot water **schedule empty (off all week)**, set in the Tado app.
+  Roomstat switches hot water on with a timer and ends a run by handing it
+  back to that schedule, so the schedule must not heat it; Roomstat does not
+  see a schedule block either (Tado shows it as `auto`). There is no backstop
+  in Tado: while Home Assistant or the Tado cloud is down nothing reheats the
+  cylinder, which loses about 8 °C a day unused.
+- To stop hot water, use Roomstat's **Off** or **vacation**. An off set in
+  the Tado app is respected while it lasts: Roomstat sends nothing (no
+  switch-on, no `auto`), shows "Off in the Tado app", refuses **Now** with a
+  message saying so, and starts a run that fell in it once it ends (until 90
+  minutes before the next run time). A run of Roomstat's that the app's off
+  ends is over (not counted as a reheat). This needs the zone's overlay
+  sensor (the Tado integration's `binary_sensor.…_overlay`); without it an
+  off in the app is switched on again at the next run time.
+- Optional: someone home (as for preheat), Home ETA's expected arrival and
+  someone close, the outdoor temperature (for degree days), a gas meter
+  helper, and under **Configure → Entities** one more zone that heats from
+  the boiler (the heating % sensor and the select that says which circuit it
+  heats), so its calls count as a room's. Set it to any other thermostat that
+  can call the boiler, a hall thermostat for example: Roomstat does not see
+  that thermostat otherwise, and a flame it lights could be taken as proof
+  that a hot water switch-on landed. One such zone can be set.
+
+**What it does**
+- **Three reheats a day**, at 07:00, 14:00 and 21:00 (**Configure →
+  Schedule**). A run may start up to an hour early, at a room's boiler
+  cut-out or on a room burn already firing, so the cylinder shares a burn
+  that was cycling anyway. It never starts later than its time. It is
+  skipped when another reheat ended in the 90 minutes before it.
+- **A run ends when the cylinder stops taking useful heat**, not after a
+  fixed window. Within the first minutes it stops if the pipes show the
+  cylinder already full; after light use it stops at the efficient point,
+  before the boiler's overheat cut-out starts its short burns; once the first
+  burn has lasted 30 minutes (heavy use) it goes on to the first cut-out. A
+  drained cylinder gets a long run, up to 75 minutes. None is brought
+  forward or added after heavy use. Between runs extra capacity comes only
+  from buffer runs and the **Now** button.
+- **Buffer runs.** When a room's heat-up makes the boiler cut out and no hot
+  water is on, Roomstat switches hot water on to give the burner more to do.
+  It helped if the flame stays on for 6 minutes (or the return is 4 °C
+  lower); a cut-out within 6 minutes means it did not, hot water goes back
+  and no new attempt is made for 30 minutes. One attempt per room heat-up.
+  **Configure → Buffer runs** turns them off.
+- **A full cycle every week**, on Sunday's 07:00 run (the day and run are in
+  **Configure → Weekly full cycle**): it carries on through the
+  cycling to about 59–60 °C (the store reaches it at the first pause of 5
+  minutes with only hot water calling, or 60 minutes after the first
+  cut-out). The rest of the week the cylinder sits at about 52–55 °C. A
+  cycle that is missed or interrupted stays pending and takes the next run.
+  Water at 59–60 °C can scald: test bath water on that day.
+- **Away:** all runs go on, plus an arrival run when someone is due within 45
+  minutes or is close and the last reheat is over 4 hours old (**Reduced**
+  gives one run every 12 hours instead). **Vacation** (the water heater's
+  away mode): no runs, and a full cycle on the way home. Vacation switched
+  on while you are at home stays on: the full cycle on the way home starts
+  only once Roomstat has seen everyone away (or an arrival expected), and
+  that is kept across a restart. While it is on, **Now** is refused with a
+  message. **Off** (its
+  operation mode): Roomstat sends Tado `auto` once (again at most twice, and
+  only if the zone still shows heat 5 minutes after it), then leaves it
+  alone: a timer you start yourself after that is not ended.
+- **Fails safe.** Every switch-on is a Tado timer (75 minutes, 2 hours for a
+  full cycle), every end is Tado's `auto`, and a manual off is never sent, so
+  if Roomstat stops, Tado's timer ends the hot water. If the pipe sensors
+  are silent for 20 minutes (or one reads unavailable for 5) it runs a
+  45-minute timer at each time instead.
+- **Problems are shown, from the clock.** A repair appears for sensors that
+  stay silent, commands that keep failing (cleared once Tado is back and
+  nothing is owed or waiting to be sent), a boiler that did not fire for a
+  hot water run, a missing entity, a full cycle
+  overdue, a **stalled** controller and **no reheat for 12 hours** (with a
+  notification). Both of the last two are worked out from the wall clock, not
+  from the last step that worked: a controller whose step keeps failing, or
+  that has not completed a step for 10 minutes, is stalled (an error repair,
+  the problem sensor on, the water heater's `warnings`), and clears itself
+  when it steps again. The 10 minutes are counted on a clock that does not
+  jump, so setting the system clock (by hand or from the network) is never
+  taken for a stall. The watchdog waits up to 90 seconds for a command in
+  flight and then acts without it.
+- **The zone's state counts, not the call's answer.** A call to Tado either
+  went through, could not be sent (the Tado entity missing or unavailable:
+  the only real failure), or has no known outcome: Tado's own call waits for
+  a full refresh from the cloud, so Roomstat gives it 60 seconds, and one
+  that runs out or errors may still have landed. Roomstat asks Home
+  Assistant to refresh the zone 30 seconds after every command and reads it:
+  - a switch-on counts as soon as the zone shows heat (or, for a run Roomstat
+    started on its own, the boiler lights within 5 minutes of it with no zone
+    Roomstat knows of calling), whatever the call answered; the log says so
+    ("no answer within 60 s; the zone shows heat, so it landed"), and no
+    repair is raised. Heat that was already shown when the switch-on went out
+    (the last run's, before its hand-back shows) counts only once the zone
+    has been seen without heat and then with heat, or 5 minutes after the
+    switch-on. No switch-on is ever sent while the zone shows heat; the one
+    retry after 10 minutes without a flame goes out only if the zone no
+    longer shows heat;
+  - a run is judged from its first switch-on that went out, so its stop
+    rules work even when that call had no answer;
+  - a switch-on that has not shown after 5 minutes (the cloud's whole lag) is
+    sent again, twice at most; then the run is **kept** and a warning and the
+    commands repair say so. It ends by its own rules (no flame, the cap, a
+    cut-out) or Tado's timer, never by an `auto` for that alone. On a run
+    that starts at a room's burn (join, early, buffer) only the zone showing
+    heat counts, because the flame is the room's: such a run that is never
+    shown is not counted as a reheat and does not serve the next run time;
+  - no run sends more than 5 switch-ons; beyond that a warning and the
+    commands repair, and the run ends by its rules or its Tado timer;
+  - a hand-back (`auto`) counts once the zone is seen without heat after it.
+    It is sent again, twice at most, only if the zone shows heat for the
+    whole 5 minutes after it; heat that comes after the zone was seen
+    without heat is someone else's and is left alone (taken as manual after
+    3 minutes if the overlay sensor says nothing, and handed back after 75).
+- **A switch-on that cannot be sent** (the Tado entity missing or
+  unavailable) is tried every minute for 5 minutes (a scheduled run then
+  every 5 minutes, until the deadline below), with the commands repair; it
+  starts as soon as the Tado entity is back, so Tado loading after Roomstat at
+  boot costs nothing.
+- **A Tado outage at a run time does not cost the run.** For a scheduled run
+  (the three daily runs, started early or not, the timed run, the arrival run
+  and the return from a vacation) a switch-on that Tado did not take, because
+  the call errored and the zone was then reported without heat (or went
+  unavailable), is owed: the log says "keeps failing: trying every 5 min
+  until 12:30 (Tado did not take the switch-on)", Roomstat tries every minute for the first 5 minutes and
+  then every 5 minutes, at most 77 switch-ons, until 90 minutes before the
+  next run time (6 hours at most), and the reheat starts as soon as a try lands,
+  with the commands repair until then. If the deadline passes with nothing
+  taken, one warning says the run was given up, the repair stays and the
+  12-hour check does the rest. The zone going unavailable after a call that
+  errored is weaker proof (Tado's write can land and its read fail), so a
+  flame within 5 minutes of that switch-on, with no zone calling, still
+  counts as it landing: the run goes on to its cut-out, and nothing more is
+  sent. A zone report with its overlay on is never taken as "not landed". A zone whose state stops being reported is
+  never taken as "not landed": then the rules above hold (2 more tries, the
+  run kept with a warning). A button or buffer run is not owed: press again.
+- **A full cylinder is not a fault, right after the weekly full cycle.** The
+  cylinder has its own thermostat (set at 60-65 °C here): after the full
+  cycle (59-60 °C) it may not ask for heat, and the boiler then does not fire
+  although the zone shows the switch-on. Such a run is handed back after the
+  20 minutes without a flame, says "the cylinder did not ask for heat (full
+  cycle 6 h 4 min ago): nothing to do", raises nothing, is not counted as a
+  reheat and counts once as proof of hot water for the 12-hour check. Only a
+  run right after a completed full cycle (of the last 9 hours) is read so,
+  never two in a row. An ordinary run stops at about 53-55 °C, under that
+  thermostat, so any other run with the zone on and no flame is reported at
+  once as **the boiler did not fire**, with its own repair (check the
+  boiler's display, the cylinder thermostat and the zone valve), which stays
+  until a real reheat. A switch-on the zone never showed is the commands'
+  problem, not this one.
+- **Each command costs Tado API calls**: the write, a zone read and one or two
+  full refreshes in the Tado integration, plus Roomstat's own refresh 30
+  seconds later: about 30–35 calls with 7 zones before any trim.
+- If the overlay sensor
+  says nothing about when a Tado overlay ends, it is taken as manual after 3
+  minutes (a repair follows after 5), so a heat that Roomstat did not start
+  is still handed back.
+- **Statistics are optional:** if they fail, the controller carries on, the
+  error is logged once (again if it comes back after working in between) and
+  a repair shows it.
+- **What is saved, and when.** The mode, vacation, the controller's state
+  (a run in progress, the weekly cycle, the last reheat) and the log are in
+  one Home Assistant Store (`roomstat.hot_water_state`); the statistics and
+  gas meter readings are in another (`roomstat.boiler_stats`). The state is
+  saved before and after every command to Tado, when a run ends, when the
+  mode or vacation changes, and when Home Assistant stops, so a restart or
+  crash two minutes into a run, the Sunday full cycle or right after a
+  command keeps it, with its switch-ons counted, a check that was waiting
+  for the zone and its warnings; a command that was out when it stopped is
+  settled by the zone's state. Home Assistant logs a save that cannot be
+  written itself. Saved data that cannot be read starts that part fresh,
+  with a line in the log; a file saved by a newer Roomstat (which Home
+  Assistant refuses to read) is copied as it is to the same name with
+  `.newer` (one copy, replaced by a later one), so it is not overwritten. **Deleting the entry deletes both
+  Stores, with the statistics and the gas readings**; adding it again starts
+  fresh. Disabling or reloading it does not.
+- **There is no cylinder sensor.** The **Store estimate** is the temperature
+  worked out at the last stop, less the standing loss; hot water used since
+  is not seen.
+
+**Buttons and services:** **Now** and **Full cycle now** start a run at once
+(`roomstat.hot_water_run`, with `full_cycle: true` for the cycle); they are
+refused while one is on, hot water is off or the house is on vacation.
+
+**Boiler statistics** (same entry; the **Roomstat boiler**, **Roomstat gas**
+and **Roomstat hot water** devices):
+- Starts, cut-outs, burner minutes and gas by load (room heating, hot water,
+  both) and by condensing (the return under 54 °C), the condensing share, the
+  longest and last burn, the delay from a call to the flame, the boiler's
+  anti-cycling pauses and the share of hot water burned together with a
+  room. The day's counters restart at midnight and keep long-term
+  statistics. A burn over midnight is counted wholly on the day it ends, its
+  cut-out too, so a day that has reset never grows. The **Activity** sensor is the log, as for a room.
+- **Gas.** Gas power is worked out from the flow and return gap (0.78 kW per
+  °C, within the boiler's 6.3–25.6 kW). On three spans of 5 Dec 2026 it gave
+  3.85, 8.1–8.4 and 1.7–1.8 kWh against 3.9, 8.1 and 1.95 on the meter. Type
+  the meter (m³) into the helper you picked, or use
+  `roomstat.add_gas_meter_reading`: two readings at least 6 hours apart, with
+  at least 5 kWh of boiler gas between them, scale the displayed figures
+  (0.7–1.4, the median of the last 10). A span includes cooking and
+  everything else on the meter, so do not read it while the gas hob is on.
+  Control never uses the scale.
+- **A verdict on every room heat-up and buffer attempt**, with and without
+  hot water, against the room's last five alone: `Overlay helped: 3 cut-outs
+  vs 10, condensing 45 % vs 20 %`, `No better` or `Worse`. A room with fewer
+  than three heat-ups of its own is compared with the living room's on 5 Dec
+  2026 (11 burns, 10 cut-outs, 20 % condensing). A running tally counts the
+  cut-outs and starts avoided and estimates the kWh.
+- **Recorder load.** The day's counters change only when a burn has ended
+  (not on every pipe report), and the water heater's fast-moving attributes
+  are held for 5 minutes, because Home Assistant records a row for any
+  attribute change.
+- **Gas saving today** compares with three 75-minute Tado windows a day. It
+  is an estimate.
+
 ## Schedule
 
 **Configure → Schedule → Schedule helper:** an `input_select` that your
@@ -628,6 +868,7 @@ entity: climate.living_room_thermostat
 | `name` | The title. Defaults to the area name. |
 | `icon` | The room icon. Defaults to the area icon. |
 | `heating_entity` | The valve's heating % sensor, if it isn't found automatically. |
+| `hot_water_entity` | The Roomstat hot water entity (`water_heater.roomstat_hot_water`). Adds a line under the status: `Hot water · Next 14:00`, `Heating · 12 min`, `Off` and so on, with `· problem` when hot water reports one. The minutes are counted from when the first burn began, and the weekly full cycle is named from the moment its run starts (`Full cycle · switching on`, `Full cycle · 9 min`). |
 
 It shows the room and target temperature, the heating %, and what the room is
 doing. Buttons: Off, Night, Day, Boost and Schedule. During a Boost it shows

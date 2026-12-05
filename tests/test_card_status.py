@@ -1,8 +1,9 @@
 """The card's status line, run in Node (skipped when Node is not installed).
 
 ``roomState`` in ``www/roomstat-card.js`` turns the climate attributes into
-what the card shows, and ``boostConfirmText`` into the Boost button's
-confirmation text.  Only the pure part of the file (constants, helpers and
+what the card shows, ``boostConfirmText`` into the Boost button's
+confirmation text, and ``hotWaterStatus`` (through ``roomState``) the
+optional hot water row (card 1.6.0) from the Roomstat water heater.  Only the pure part of the file (constants, helpers and
 ``roomState``) is evaluated; nothing touches the DOM.
 """
 from __future__ import annotations
@@ -31,13 +32,21 @@ const out = cases.map((c) => {
   const a = { current_temperature: 17.4, temperature: 20, hvac_action: "idle", ...c.attrs };
   for (const key of ["presence_override_until", "schedule_override_until",
                      "window_heat_earliest", "window_heat_latest", "boost_until",
-                     "presence_home_at"]) {
+                     "presence_home_at", "run_first_burn_started_at"]) {
     if (typeof a[key] === "number") a[key] = new Date(now + a[key] * 1000).toISOString();
   }
-  const hass = { states: { "climate.x": { state: c.state || "heat", attributes: a } },
+  for (const st of Object.values(c.states || {})) {
+    const at = (st && st.attributes) || {};
+    if (typeof at.run_first_burn_started_at === "number") {
+      at.run_first_burn_started_at = new Date(now + at.run_first_burn_started_at * 1000).toISOString();
+    }
+  }
+  const hass = { states: { "climate.x": { state: c.state || "heat", attributes: a },
+                           ...(c.states || {}) },
                  ...(c.hass || {}) };
-  const s = roomState(hass, { entity: "climate.x" }, {});
+  const s = roomState(hass, { entity: "climate.x", ...(c.config || {}) }, {});
   return { status: s.status, badge: s.badge, scheduleActive: s.scheduleActive,
+           hotWater: s.hotWater,
            confirm: boostConfirmText({ ...s, boostTarget: c.boostTarget ?? null }) };
 });
 process.stdout.write(JSON.stringify(out));
@@ -248,6 +257,8 @@ def test_status_lines(tmp_path):
         _CASES, results, strict=True
     ):
         got.pop("confirm")
+        # No hot water entity set on the card: no row.
+        assert got.pop("hotWater") is None
         assert got == {"status": status, "badge": badge, "scheduleActive": schedule_active}
 
 
@@ -357,3 +368,128 @@ def test_boost_confirmation_text(tmp_path):
     results = json.loads(proc.stdout)
     for (_attrs, text), got in zip(_CONFIRM_CASES, results, strict=True):
         assert got["confirm"] == text
+
+
+# The hot water row (2.28.0, card 1.6.0): the card's optional
+# ``hot_water_entity`` is the Roomstat water heater; the row says what hot
+# water is doing, from the controller's own phase.  Times are ISO strings in
+# the server's time zone (London, summer: 13:00 UTC is 14:00).
+_HW = "water_heater.roomstat_hot_water"
+_HW_CASES = [
+    # Waiting for the next run: its time, as the user's clock writes it.
+    ({"state": "auto", "attributes": {"phase": "idle", "next_run_at": "2026-07-01T13:00:00+00:00",
+                                      "warnings": []}},
+     "Hot water · Next 14:00"),
+    ({"state": "auto", "attributes": {"phase": "idle", "next_run_at": None, "warnings": []}},
+     "Hot water · Idle"),
+    ({"state": "auto", "attributes": {"phase": "calling", "warnings": []}},
+     "Hot water · Switching on"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_first_burn_min": 12.4,
+                                      "warnings": []}},
+     "Hot water · Heating · 12 min"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_first_burn_min": 75,
+                                      "warnings": []}},
+     "Hot water · Heating · 1 h 15 min"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_first_burn_min": None,
+                                      "warnings": []}},
+     "Hot water · Heating"),
+    # The minutes come from when the first burn began (seconds from now, so a
+    # whole figure is the clock's, not a held attribute's) ...
+    ({"state": "auto", "attributes": {"phase": "heating", "run_first_burn_started_at": -(12 * 60 + 20),
+                                      "run_first_burn_min": 3.0, "warnings": []}},
+     "Hot water · Heating · 12 min"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_first_burn_started_at": -(75 * 60 + 5),
+                                      "run_first_burn_min": 3.0, "warnings": []}},
+     "Hot water · Heating · 1 h 15 min"),
+    # ... and the held figure only when there is no start time.
+    ({"state": "auto", "attributes": {"phase": "heating", "run_first_burn_started_at": None,
+                                      "run_first_burn_min": 7.4, "warnings": []}},
+     "Hot water · Heating · 7 min"),
+    # The weekly full cycle is named from the moment its run starts.
+    ({"state": "auto", "attributes": {"phase": "calling", "run_full_cycle": True,
+                                      "warnings": []}},
+     "Hot water · Full cycle · switching on"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_full_cycle": True,
+                                      "run_first_burn_started_at": -(9 * 60 + 10),
+                                      "warnings": []}},
+     "Hot water · Full cycle · 9 min"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_full_cycle": True,
+                                      "warnings": []}},
+     "Hot water · Full cycle"),
+    ({"state": "auto", "attributes": {"phase": "heating", "run_full_cycle": False,
+                                      "run_first_burn_started_at": -(9 * 60 + 10),
+                                      "warnings": []}},
+     "Hot water · Heating · 9 min"),
+    ({"state": "auto", "attributes": {"phase": "buffer_trial", "warnings": []}},
+     "Hot water · Trying a top-up"),
+    ({"state": "auto", "attributes": {"phase": "full_cycle", "warnings": []}},
+     "Hot water · Full cycle"),
+    ({"state": "auto", "attributes": {"phase": "timed", "warnings": ["sensors_stale"]}},
+     "Hot water · Timed runs · problem"),
+    ({"state": "auto", "attributes": {"phase": "vacation", "warnings": []}},
+     "Hot water · Vacation"),
+    # The owner holds hot water off in the Tado app (fifth review MINOR 4): no
+    # problem, it is the owner's doing.
+    ({"state": "auto", "attributes": {"phase": "tado_off", "warnings": []}},
+     "Hot water · Off in the Tado app"),
+    # Switched off: Tado has the hot water.
+    ({"state": "off", "attributes": {"phase": "off", "warnings": []}}, "Hot water · Off"),
+    # A problem is named whatever the phase; a weekly cycle overdue is not one.
+    ({"state": "auto", "attributes": {"phase": "idle", "next_run_at": "2026-07-01T20:00:00+00:00",
+                                      "warnings": ["no_reheat"]}},
+     "Hot water · Next 21:00 · problem"),
+    ({"state": "auto", "attributes": {"phase": "idle", "next_run_at": "2026-07-01T20:00:00+00:00",
+                                      "warnings": ["full_cycle_overdue"]}},
+     "Hot water · Next 21:00"),
+    # Not there, or not reporting.
+    ({"state": "unavailable", "attributes": {}}, "Hot water · unavailable"),
+    (None, "Hot water · unavailable"),
+]
+
+
+@pytest.mark.skipif(_NODE is None, reason="Node is not installed")
+def test_the_hot_water_row(tmp_path):
+    runner = tmp_path / "runner.js"
+    runner.write_text(_RUNNER)
+    payload = json.dumps([
+        {"attrs": {"preset_mode": "comfort", "schedule_preset": "comfort"}, "hass": _HASS,
+         "config": {"hot_water_entity": _HW}, "states": {} if heater is None else {_HW: heater}}
+        for heater, _ in _HW_CASES
+    ])
+    proc = subprocess.run(
+        [_NODE, str(runner), str(_CARD)], input=payload, capture_output=True,
+        text=True, timeout=30, check=True,
+    )
+    results = json.loads(proc.stdout)
+    for (_heater, text), got in zip(_HW_CASES, results, strict=True):
+        assert got["hotWater"] == text
+        # The room's own status line is not touched by it.
+        assert got["status"] == "Schedule · Day"
+
+
+@pytest.mark.skipif(_NODE is None, reason="Node is not installed")
+def test_a_card_without_the_option_has_no_row(tmp_path):
+    """The water heater being in hass changes nothing for a card that was not
+    set up for it (every card made before 1.6.0)."""
+    runner = tmp_path / "runner.js"
+    runner.write_text(_RUNNER)
+    heater = {"state": "auto", "attributes": {"phase": "heating", "run_first_burn_min": 5,
+                                              "warnings": []}}
+    proc = subprocess.run(
+        [_NODE, str(runner), str(_CARD)],
+        input=json.dumps([{"attrs": {"preset_mode": "comfort"}, "hass": _HASS,
+                           "states": {_HW: heater}}]),
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    (got,) = json.loads(proc.stdout)
+    assert got["hotWater"] is None
+
+
+def test_the_card_offers_and_draws_the_hot_water_row():
+    """The editor picks a Roomstat water heater, the card has a line for it
+    that stays hidden without one, and the version says what changed."""
+    js = _CARD.read_text(encoding="utf-8")
+    assert 'const CARD_VERSION = "1.6.0";' in js
+    assert 'name: "hot_water_entity", selector: { entity: { domain: "water_heater", integration: "roomstat" } }' in js
+    assert '<div class="line hotwater" hidden></div>' in js
+    assert "e.hotWater.hidden = s.hotWater === null;" in js

@@ -59,6 +59,21 @@ from .const import (
     DEFAULT_PRESENCE_OVERRIDE_MAX_MIN,
     DOMAIN,
 )
+from .hotwater_flow import HotWaterFormMixin, HotWaterOptionsFlow, flatten
+from .hotwater_options import (
+    CONF_HW_FLOW,
+    CONF_HW_RETURN,
+    CONF_KIND,
+    DEFAULT_FLOW_ENTITY,
+    DEFAULT_RETURN_ENTITY,
+    HW_TITLE,
+    HW_UNIQUE_ID,
+    KIND_HOT_WATER,
+    default_options,
+    form_errors,
+    form_values,
+    options_from_form,
+)
 from .parameters import (
     DEFAULT_SENSOR_GRACE_S,
     HOLD_BAND_MAX_C,
@@ -75,8 +90,9 @@ from .parameters import (
 from .preheat import MODE_OFF, MODES, TIMING_OPTIONS
 
 
-class RoomstatConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """UI setup for the integration (initial setup)."""
+class RoomstatConfigFlow(HotWaterFormMixin, config_entries.ConfigFlow, domain=DOMAIN):
+    """UI setup for the integration (initial setup): a room (one radiator
+    thermostat) or the hot water controller (one for the house)."""
 
     VERSION = 1
     # 2: one controller (no switch, no gain scheduling); Kp is the gain near
@@ -85,6 +101,38 @@ class RoomstatConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     MINOR_VERSION = 3
 
     async def async_step_user(self, user_input=None):
+        """What to add: a room, or the house's hot water controller."""
+        return self.async_show_menu(step_id="user", menu_options=["room", "hot_water"])
+
+    async def async_step_hot_water(self, user_input=None):
+        """The hot water controller: its entities; everything else starts at
+        its default and is changed in the options.  One per house."""
+        for entry in self._async_current_entries():
+            if entry.data.get(CONF_KIND) == KIND_HOT_WATER:
+                return self.async_abort(reason="hot_water_exists")
+        await self.async_set_unique_id(HW_UNIQUE_ID)
+        self._abort_if_unique_id_configured()
+        errors: dict[str, str] = {}
+        entered: dict = {}
+        if user_input is not None:
+            flat = flatten(user_input)
+            errors = form_errors(flat)
+            if not errors:
+                options = {**default_options(), **options_from_form(flat)}
+                return self.async_create_entry(
+                    title=HW_TITLE, data={CONF_KIND: KIND_HOT_WATER}, options=options
+                )
+            entered = flat
+        return self.async_show_form(
+            step_id="hot_water",
+            data_schema=self.hw_setup_schema({
+                CONF_HW_FLOW: DEFAULT_FLOW_ENTITY, CONF_HW_RETURN: DEFAULT_RETURN_ENTITY,
+                **form_values({}, entered),
+            }),
+            errors=errors,
+        )
+
+    async def async_step_room(self, user_input=None):
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -119,11 +167,13 @@ class RoomstatConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
         )
 
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="room", data_schema=schema, errors=errors)
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: config_entries.ConfigEntry):
+        if config_entry.data.get(CONF_KIND) == KIND_HOT_WATER:
+            return HotWaterOptionsFlow()
         return RoomstatOptionsFlow()
 
 
