@@ -1,4 +1,5 @@
-"""The recorded pipes of 4-5 Dec 2026 as the controller would have seen them.
+"""The recorded pipes of 4-5 Dec 2026 (or another fixture of the same
+format, ``fixture``) as the controller would have seen them.
 
 Not a test module.  ``recording()`` drives the burner observer over
 ``tests/fixtures/pipes_2026_12_04_05.json`` exactly as the manager will: one
@@ -46,10 +47,13 @@ class Step:
         return not self.zones
 
 
+DAY_FIXTURE = "pipes_2026_12_04_05.json"
+
+
 class Recording:
-    def __init__(self, tick_s: float = TICK_S) -> None:
+    def __init__(self, tick_s: float = TICK_S, fixture: str = DAY_FIXTURE) -> None:
         self.tick_s = tick_s
-        data = json.loads((FIXTURES / "pipes_2026_12_04_05.json").read_text())
+        data = json.loads((FIXTURES / fixture).read_text())
         self.data = data
         self.expected = data["expected_burns"]
         self.hot_water_on = data["hot_water_on"]
@@ -107,6 +111,6 @@ class Recording:
 
 
 @functools.lru_cache(maxsize=4)
-def recording(tick_s: float = TICK_S) -> Recording:
+def recording(tick_s: float = TICK_S, fixture: str = DAY_FIXTURE) -> Recording:
     """The steps at every report and every ``tick_s`` (the manager's 60 s)."""
-    return Recording(tick_s)
+    return Recording(tick_s, fixture)

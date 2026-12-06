@@ -219,8 +219,8 @@ class Replay:
     """
 
     def __init__(self, start, end, cfg=CFG, *, outside=True, ctrl=None, tz=UTC,
-                 stop=None):
-        rec = recording(60.0)
+                 stop=None, rec=None):
+        rec = rec or recording(60.0)
         self.rec = rec
         self.ctrl = ctrl or C.HotWaterController(cfg, tz)
         self.commands: list[tuple[float, C.Command]] = []
@@ -332,25 +332,23 @@ class TestTheRecordedDay:
         assert utc(5, 6, 33) <= stop[0][0] <= utc(5, 6, 38)
 
     def test_the_anchor_it_started_early_is_not_run_again(self, day):
-        morning = [t for t, c in day.starts() if utc(5, 6, 0) <= t <= utc(5, 8, 0)]
+        morning = [t for t, c in day.starts()
+                   if utc(5, 6, 0) <= t <= utc(5, 8, 0) and c.reason != "buffer"]
         assert len(morning) == 1
 
-    def test_no_run_for_the_room_burns_of_the_heat_up_end_at_07_24(self, day):
-        # The room's own stop (heat -> coast 07:23) and the cycling before it
-        # are inside the 90 minutes of the early run: no buffer attempt.
-        assert not [t for t, c in day.starts()
-                    if c.reason == "buffer" and utc(5, 6, 36) <= t <= utc(5, 7, 40)]
-
-    def test_the_buffer_attempt_after_the_90_minutes_ends_without_a_relight(self, day):
+    def test_a_buffer_attempt_comes_minutes_after_the_early_runs_efficient_stop(self, day):
+        # 2.28.1 (owner, 6 Dec 2026): no reheat gap for a buffer attempt.  The
+        # room's cut-out 3 min after the early run's efficient stop (06:35:59)
+        # starts one; 2.28.0 refused everything inside the 90 minutes and made
+        # its one attempt at 08:07:51, which found no relight.  The pipes after
+        # 06:38:47 are open loop (a boiler that got no hot water), so the
+        # verdict on them says nothing.
         buffers = [(t, c) for t, c in day.starts() if c.reason == "buffer"]
-        assert len(buffers) == 1
-        t, _ = buffers[0]
-        assert abs(t - utc(5, 8, 7, 51)) <= 60
-        ends = [(t2, c) for t2, c in day.stops() if c.reason == "buffer_no_relight"]
-        assert len(ends) == 1
-        assert ends[0][0] - t == pytest.approx(480.0, abs=90)
-        summary = [s for s in day.finished if s.stop_reason is Reason.BUFFER_NO_RELIGHT]
-        assert len(summary) == 1 and not summary[0].counts_as_reheat
+        assert [t for t, _ in buffers] == [pytest.approx(utc(5, 6, 38, 47), abs=1)]
+        ends = [(t2, c.reason) for t2, c in day.stops() if utc(5, 6, 38) <= t2 <= utc(5, 8, 30)]
+        assert [r for _, r in ends] == ["buffer_failed"]
+        # The same heat-up episode: no second attempt at 07:24 or 08:07.
+        assert not [t for t, c in day.starts() if utc(5, 6, 45) <= t <= utc(5, 9, 0)]
 
     def test_the_14_00_run_starts_at_the_anchor_and_stops_at_the_efficient_point(self, day):
         starts = [(t, c) for t, c in day.starts() if c.reason == "anchor"
@@ -416,7 +414,9 @@ class TestTheOldWindowsAsAnchors:
 
     def test_18_45_stops_at_the_efficient_point(self, old_windows):
         stop = [(t, c) for t, c in old_windows.stops() if utc(4, 18, 0) < t < utc(4, 20, 0)]
-        assert [c.reason for _, c in stop] == ["efficient"]
+        # Then the room's cut-out at 19:07:41 starts a buffer attempt at
+        # 19:13:09 (no reheat gap since 2.28.1; open loop after it).
+        assert [c.reason for _, c in stop] == ["efficient", "buffer_failed"]
         assert utc(4, 18, 59) <= stop[0][0] <= utc(4, 19, 3)
 
     def test_02_45_stops_at_the_efficient_point(self, old_windows):
@@ -436,8 +436,8 @@ class TestTheOldWindowsAsAnchors:
                    if s.stop_reason in (Reason.EFFICIENT, Reason.ALREADY_FULL))
 
     def test_a_room_cut_out_after_the_efficient_stop_is_no_buffer_attempt(self, old_windows):
-        # 02:45's window is full of cut-outs after 03:08: the 90-minute gap and
-        # the one-attempt-per-episode rule keep the controller out of them.
+        # 02:45's window is full of cut-outs after 03:08, but no room calls
+        # then (the window's own cycling): nothing to buffer.
         assert not [t for t, c in old_windows.starts() if c.reason == "buffer"
                     and utc(5, 3, 2) <= t <= utc(5, 4, 30)]
 
@@ -488,8 +488,8 @@ def bench_after_reheat(start, stopped_ts, *, cfg=CFG, tz=UTC, **state):
     """A bench whose controller has a reheat that ended at ``stopped_ts``
     (not after ``start``: a save from the future counts as now)."""
     assert stopped_ts <= start
-    ctrl = restored({"last_reheat": reheat_summary(stopped_ts).to_dict(),
-                     "last_non_buffer_fail_ts": stopped_ts}, now=start, cfg=cfg, tz=tz)
+    ctrl = restored({"last_reheat": reheat_summary(stopped_ts).to_dict()},
+                    now=start, cfg=cfg, tz=tz)
     return Bench(start, cfg, tz, controller=ctrl, **state)
 
 
@@ -611,16 +611,29 @@ class TestTheAnchors:
         assert b.commands == []
         assert "covers it" in b.text()
 
-    def test_the_gap_keeps_early_runs_and_buffer_attempts_out(self):
+    def test_the_gap_keeps_early_runs_out(self):
         # Last reheat 05:00; the anchor at 07:00 is 120 min later (not covered),
-        # a cut-out at 06:20 is only 80 min after it.
-        b = bench_after_reheat(T(8, 5, 10), T(8, 5, 0), zones=frozenset({"living"}))
+        # a cut-out at 06:20 is only 80 min after it.  (Buffer runs off: a
+        # buffer attempt asks for no gap since 2.28.1, next test.)
+        b = bench_after_reheat(T(8, 5, 10), T(8, 5, 0), cfg=cfg_with(buffer_enabled=False),
+                               zones=frozenset({"living"}))
         b.run_to(T(8, 6, 19))
         b.cut_out(60)                                   # 80 min after the reheat
         assert b.commands == []
         b.run_to(T(8, 6, 29))
         b.cut_out(60)                                   # exactly 90 min on
         assert b.reasons == ["early"]
+
+    def test_inside_the_gap_a_room_cut_out_is_a_buffer_attempt_not_the_early_run(self):
+        # 2.28.0 refused both here (the 90-minute gap); 2.28.1 makes the
+        # buffer attempt and leaves the anchor for its own time.
+        b = bench_after_reheat(T(8, 5, 10), T(8, 5, 0), zones=frozenset({"living"}),
+                               episodes={"living": 1})
+        b.run_to(T(8, 6, 19))
+        b.cut_out(60)                                   # 80 min after the reheat
+        assert b.reasons == ["buffer"]
+        assert b.c._anchor_ts == T(8, 7, 0)             # not served by it
+        assert "07:00 anchor" not in b.text()
 
     def test_a_cut_out_91_minutes_after_a_reheat_starts_the_early_run(self):
         b = bench_after_reheat(T(8, 5, 10), T(8, 5, 0), zones=frozenset({"living"}))
@@ -638,8 +651,8 @@ class TestTheAnchors:
         # The anchor was served late by Home Assistant's restart, and a manual
         # run ended at 07:10, after it: not covered, but under 90 min ago.
         ctrl = restored({"saved_ts": T(8, 6, 55), "anchor_ts": T(8, 7, 0), "anchor_index": 0,
-                         "last_reheat": reheat_summary(T(8, 7, 10), kind="manual").to_dict(),
-                         "last_non_buffer_fail_ts": T(8, 7, 10)}, now=T(8, 7, 12))
+                         "last_reheat": reheat_summary(T(8, 7, 10), kind="manual").to_dict()},
+                        now=T(8, 7, 12))
         b = Bench(T(8, 7, 11), controller=ctrl)
         b.step(60)
         assert b.commands == []
@@ -998,16 +1011,43 @@ class TestBufferAttempts:
         assert b2.reasons == ["buffer", "buffer_failed"]    # 21:00 covered
         assert "covers it" in b2.text()
 
-    def test_a_buffer_success_that_the_efficient_point_stops(self):
+    def test_the_efficient_point_does_not_stop_a_buffer_run_the_rooms_call_does(self):
+        # 2.28.0 stopped this at the efficient point, 5 min in; a buffer run
+        # reads no S1 or S2 since 2.28.1 and lasts while a room calls.
         b = buffer_bench()
         b.cut_out(60)
         b.burn(60, ret=60.0)
         b.step(120, ret=60.0)
-        b.step(60, flow=66.0, ret=59.0)
-        b.step(60, flow=66.0, ret=59.0)
-        assert b.reasons[-1] == "efficient"
+        b.run_to(b.now + 600, flow=66.0, ret=59.0)        # S2's picture for 10 min
+        assert b.reasons == ["buffer"]
         assert b.c.buffer_attempts_today[-1][1] == "success"
-        assert b.finished[-1].counts_as_reheat
+        assert b.c.phase is Phase.HEATING
+        assert "buffer run: on until no room calls" in b.c.phase_reason
+        b.step(60, zones=frozenset())                     # the room's valve shuts
+        b.run_to(b.now + 180)
+        assert b.reasons == ["buffer"]                    # the hold (240 s) runs
+        b.step(60)
+        assert b.reasons == ["buffer", "room_call_ended"]
+        summary = b.finished[-1]
+        assert summary.stop_reason is Reason.ROOM_CALL_ENDED and not summary.counts_as_reheat
+        assert b.c.last_reheat is None and b.c.buffer_lockout_until is None
+        assert "Hot water run ends: no room has called for heat for 4 min" in b.text()
+
+    def test_a_cut_out_after_the_buffer_helped_ends_it_with_the_lockout(self):
+        b = buffer_bench()
+        b.cut_out(60)
+        b.burn(60, ret=60.0)
+        b.run_to(b.now + 600, ret=60.0)                   # helped at 6 min
+        assert b.c.buffer_attempts_today[-1][1] == "success"
+        b.cut_out(60)                                     # the cylinder takes no more
+        assert b.reasons == ["buffer", "cut_out"]
+        summary = b.finished[-1]
+        assert summary.stop_reason is Reason.CUT_OUT and summary.counts_as_reheat
+        assert b.c.buffer_attempts_today[-1][1] == "success"
+        assert b.c.buffer_lockout_until == pytest.approx(b.now + 1800.0)
+        assert ("Buffer run: a cut-out with hot water on, the cylinder takes no more; "
+                "no buffer attempt for 30 min") in b.text()
+        assert "Hot water run ends: a cut-out with hot water on" in b.text()
 
     def test_the_attempts_of_a_day_are_cleared_at_midnight(self):
         b = buffer_bench(start=T(8, 22, 0))
@@ -1120,8 +1160,8 @@ class TestTheFullCycle:
         assert b.commands[-1][1] == C.Command("timer_on", 7200, "anchor")
 
     def test_a_cycle_that_did_not_start_stays_pending_and_the_next_anchor_is_it(self):
-        ctrl = restored({"last_reheat": reheat_summary(T(SUNDAY, 6, 0)).to_dict(),
-                         "last_non_buffer_fail_ts": T(SUNDAY, 6, 0)}, now=T(SUNDAY, 6, 10))
+        ctrl = restored({"last_reheat": reheat_summary(T(SUNDAY, 6, 0)).to_dict()},
+                        now=T(SUNDAY, 6, 10))
         b = Bench(T(SUNDAY, 6, 10), controller=ctrl)
         b.run_to(T(SUNDAY, 7, 5))
         assert b.commands == [] and b.c.full_cycle_pending
@@ -1129,13 +1169,26 @@ class TestTheFullCycle:
         b.run_to(T(SUNDAY, 14, 0))
         assert b.commands[0][1] == C.Command("timer_on", 7200, "anchor")
 
-    def test_the_next_run_of_any_kind_becomes_the_cycle_a_buffer_attempt_too(self):
+    def test_a_pending_cycle_is_not_taken_by_a_buffer_attempt(self):
+        # 2.28.0 made this buffer attempt the full cycle (7200 s).  A buffer
+        # run ends with the room's call, so it is never the cycle (2.28.1):
+        # the cycle stays pending for the next run of another kind.
         ctrl = restored({"full_cycle_pending": True}, now=T(8, 9, 0))
         b = Bench(T(8, 9, 0), controller=ctrl, zones=frozenset({"living"}),
                   episodes={"living": 1})
         b.step(60)
         b.cut_out(60)
-        assert b.commands[0][1] == C.Command("timer_on", 7200, "buffer")
+        assert b.commands[0][1] == C.Command("timer_on", 4500, "buffer")
+        assert b.c._run.full_cycle is False and b.c._run.judge.full_cycle is False
+        assert "Hot water run started" in b.text() and "full cycle started" not in b.text()
+        b.burn(60, ret=60.0)
+        b.run_to(b.now + 600, ret=60.0)
+        b.cut_out(60)                                     # ends at a cut-out
+        assert b.reasons == ["buffer", "cut_out"]
+        assert b.c.full_cycle_pending and b.c.last_full_cycle_ts is None
+        assert "The full cycle did not finish" not in b.text()
+        b.run_to(T(8, 14, 0), zones=frozenset())
+        assert b.commands[-1][1] == C.Command("timer_on", 7200, "anchor")
 
     def test_a_cycle_overdue_by_the_interval_and_two_days_becomes_the_next_run(self):
         ctrl = restored({"last_full_cycle_ts": T(29, 8, 0, month=11)}, now=T(8, 5, 0))

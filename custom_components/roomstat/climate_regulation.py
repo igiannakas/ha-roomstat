@@ -21,6 +21,7 @@ from .activity import (
     PATH_WAITING,
 )
 from .autotune import AutotuneSample
+from .climate_comfort import COMFORT_LOST, COMFORT_NOT_JUDGED
 from .climate_controllers import (
     BAND_WARM,
     PENDING_HEAT,
@@ -434,6 +435,9 @@ class RegulationMixin:
                 # 30-minute recovery being measured is dropped.
                 if not self._recovery_fed:
                     self._preheat_learn(time.time(), None, None)
+                # The comfort state, once per cycle whatever its path (it
+                # never raises; climate_comfort.py).
+                self._comfort_state_cycle(time.time())
 
     async def _async_regulation_cycle_locked(self, trigger: str) -> None:
         """Inner regulation cycle body, protected by _regulation_lock."""
@@ -585,6 +589,8 @@ class RegulationMixin:
                     self._reg_state.mode = MODE_COAST
             else:
                 self._last_reason = "waiting_for_sensors"
+            # The comfort state: not heating while the sensor is lost.
+            self._comfort_room_c = COMFORT_LOST
             self._note_cycle_completed(now)
             self._activity_cycle(
                 now, PATH_SENSOR_LOST, sensor_lost_min=int(missing_for / 60)
@@ -594,6 +600,10 @@ class RegulationMixin:
 
         if room_temp is None or tado_internal is None:
             self._last_reason = "waiting_for_sensors"
+            # The room's reading (bridged in a short gap) still says how
+            # it is, with no TRV reading to regulate on; none yet (not lost)
+            # leaves the comfort state as it is.
+            self._comfort_room_c = room_temp
             self._activity_cycle(now, PATH_WAITING, room_c=room_temp)
             self._write_state_with_binary_sensor()
             return
@@ -611,6 +621,8 @@ class RegulationMixin:
         # the send below must not label this decision).
         setpoint = self._effective_setpoint()
         decided_as = self._activity_decided_as()
+        # The comfort state judges this cycle on what it decided with.
+        self._comfort_state_note_inputs()
 
         # 3b. Robust room slope for the heat-up and stop predictions (only on fresh
         # readings; a bridged/stale value must not look like a flat room).
@@ -645,6 +657,9 @@ class RegulationMixin:
         self._reg_state = result.new_state
         self._last_result = result
         self._lookahead_note_result(result)
+        # The comfort state reads the reading regulated on; one the
+        # fast-fall rule held (a draught or a glitch) is not judged.
+        self._comfort_room_c = COMFORT_NOT_JUDGED if result.room_held else room_temp
 
         # 4b. The 30-minute recovery preheat uses (learned whatever its mode;
         # it never raises).

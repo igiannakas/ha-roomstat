@@ -17,7 +17,7 @@ from tests.hotwater_rig import (
     hw_entity,
     utc,
 )
-from tests.test_hotwater_entity import OLD_WINDOWS, SATURDAY, aio, hm, lines, recorded_day
+from tests.test_hotwater_entity import OLD_WINDOWS_NO_BUFFER, SATURDAY, aio, hm, lines, recorded_day
 
 pytestmark = e2e
 
@@ -81,7 +81,7 @@ class TestARunSurvivesARestartAtAnyMoment:
             self, monkeypatch, before, how):
         anchor = utc(4, 18, 45)
         start = anchor - before
-        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS)
+        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS_NO_BUFFER)
         await rig.replay(start, anchor + 125, outside=False)
         before_run = rig.manager.controller._run
         assert before_run is not None and before_run.kind.value == "anchor"

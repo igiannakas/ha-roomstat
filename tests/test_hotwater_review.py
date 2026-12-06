@@ -33,7 +33,7 @@ from tests.hotwater_rig import (
     utc,
     water_heater,
 )
-from tests.test_hotwater_entity import OLD_WINDOWS, aio, hm, lines
+from tests.test_hotwater_entity import OLD_WINDOWS_NO_BUFFER, aio, hm, lines
 
 pytestmark = e2e
 
@@ -187,7 +187,7 @@ async def day_rig(monkeypatch, until=None):
     from tests.test_hotwater_entity import recorded_day
 
     start = utc(4, 17, 0)
-    return await recorded_day(monkeypatch, start, OLD_WINDOWS), start
+    return await recorded_day(monkeypatch, start, OLD_WINDOWS_NO_BUFFER), start
 
 
 class TestTheStatisticsNeverStopTheController:
@@ -730,7 +730,7 @@ class TestTheRecorderDuringABurn:
         from tests.test_hotwater_platforms import house
 
         start = utc(4, 17, 0)
-        rig = await house(monkeypatch, start, OLD_WINDOWS)
+        rig = await house(monkeypatch, start, OLD_WINDOWS_NO_BUFFER)
         await rig.replay(start, utc(4, 18, 30), outside=False)
         return rig
 

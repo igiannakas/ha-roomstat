@@ -96,18 +96,38 @@ A run never starts later than its anchor, except one that Home Assistant
 missed (down, or the controller off the air): it is started late when it is
 at most 30 min late, and counted missed beyond that (the full cycle then
 stays pending).  The skip rule (a reheat ended in the 90 min before the
-anchor) and the 90-minute gap apply to anchor, early, join and buffer runs;
-the button, the full cycle, the arrival and the vacation's return are exempt.
+anchor) and the 90-minute gap apply to anchor, early and join runs; the
+button, the full cycle, the arrival, the vacation's return and buffer
+attempts are exempt.
 
 Buffer attempts (section 3.4) need a ``likely_cut_out`` with a watched zone
 calling and no room stopping its own heat in the last 3 min, an idle
-controller in auto, no lockout, no reheat in the 90 min, and no attempt yet in
-this heat-up episode (a room's episode counter has not moved since the last
-attempt).  The lockout is 30 min after a failed attempt (owner, 5 Dec 2026).
-A failed attempt counts as a reheat for the skip rule, but not for the next
-buffer attempt's 90-minute condition: otherwise the 90 minutes would
-swallow the owner's 30-minute lockout (the lockout and the episode rule are
-what keep a failed attempt from repeating).
+controller in auto (no run on, no ``auto`` waiting, the zone showing no heat,
+not switched off in the Tado app, the pipes not stale, not reduced away
+mode), no lockout, and no attempt yet in this heat-up episode (a room's
+episode counter has not moved since the last attempt).  How recently a
+reheat ended does not matter (owner, 6 Dec 2026: "Let it start again if the
+room ends up cycling"; until 2.28.1 no attempt came within 90 min of a
+reheat, which on 6 Dec left the living room cycling at 07:04 and 07:10, 7
+and 13 min after the early run's efficient stop).  A buffer attempt is
+never the weekly full cycle: a pending one waits for the next run of another
+kind.  The lockout is 30 min after an attempt that failed (owner, 5 Dec
+2026) and after a buffer run that a cut-out with hot water on ended (the
+cylinder takes no more); with the episode rule and a 10-min spacing after
+any buffer run's end (``buffer_min_spacing_s``) it keeps attempts from
+repeating.  A buffer run is not stopped by S1 or S2: it lasts until no room
+has called for ``buffer_room_end_hold_s`` (``ROOM_CALL_ENDED``), a cut-out,
+the call ending or the cap (the judge's module docstring).  A zone whose
+sensor is not read keeps its last reading for ``zone_unknown_keep_s``, both
+ways (the manager's); one with no reading in that time is in
+``zones_unknown``, one that may call for a flame's proof and the full
+cycle's pause.  A buffer run's flame is the room's: its reheat is booked
+(``last_reheat``) but never touches what a satisfied cylinder is judged on
+(``last_run_result``, ``_last_own_reheat_ts``), so a run with no flame is
+satisfied only after a completed full cycle, buffer runs or not; a "no
+flame" after a buffer run a cut-out ended says the cylinder may be full.  A
+buffer run that saw a flame makes the store estimate a lower bound
+(``store_estimate_is_minimum``).
 
 Not in the manager's way: nothing here reads a clock but the ``now`` it is
 given, and the observer's timestamps (``view.ts``) are the same clock.
@@ -302,6 +322,12 @@ class ControllerInputs:
     switch-on did not land.  ``tado_held_off``: the zone shows ``off`` with
     its overlay on: the owner holds hot water off in the Tado app (a timed or
     manual OFF there); nothing is sent while it lasts.
+    ``zones_unknown``: the watched zones whose heating sensor (or circuit
+    select) is unavailable or unknown now.  ``zones_calling`` holds such a
+    zone while its last known value was calling and is at most
+    ``zone_unknown_keep_s`` old (the manager's); for a flame's proof that no
+    zone calls, and for the full cycle's pause, a zone in
+    ``zones_unknown`` counts as one that may call.
     """
 
     now: float
@@ -325,6 +351,7 @@ class ControllerInputs:
     tado_unavailable: bool = False
     tado_overlay_on: bool | None = None
     tado_held_off: bool = False
+    zones_unknown: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -531,10 +558,20 @@ class _Run:
             # as a failure: a run not acked there may have a switch-on out
             # that landed.  Read as one sent at the first try (unknown).
             sending = first_try
+        kind = RunKind(data["kind"])
+        full_cycle = bool(data["full_cycle"])
+        judge = RunJudge.restore(data["judge"], cfg, observer_cfg=observer_cfg)
+        if kind is RunKind.BUFFER and full_cycle:
+            # 2.28.0 made a buffer attempt the full cycle when one was
+            # pending.  A buffer run is never one now: it carries on as a
+            # buffer run (the cycle is still pending: only a completed cycle
+            # clears it), its Tado timer as it was sent.
+            full_cycle = False
+            judge.full_cycle = False
         return cls(
-            kind=RunKind(data["kind"]), full_cycle=bool(data["full_cycle"]),
+            kind=kind, full_cycle=full_cycle,
             timer_s=int(data["timer_s"]), started_ts=_num(data["started_ts"]),
-            judge=RunJudge.restore(data["judge"], cfg, observer_cfg=observer_cfg),
+            judge=judge,
             buffer=BufferJudge.restore(buffer, cfg) if buffer else None,
             live=live, first_try_ts=first_try,
             next_try_ts=_opt(data.get("next_try_ts")), attempts=int(data.get("attempts", 0)),
@@ -630,7 +667,18 @@ class HotWaterController:
         self._active_since: float | None = None
         self._relight_return_c: float | None = None
         self._attempt_snapshot: dict[str, int] | None = None
-        self._last_non_buffer_fail_ts: float | None = None
+        # When the last buffer run ended (any ending): the next attempt waits
+        # ``buffer_min_spacing_s`` from it.
+        self._last_buffer_end_ts: float | None = None
+        # The store estimate is a lower bound: a buffer run that saw a flame
+        # ended since the last reheat that booked an estimate (it may have
+        # taken the cylinder up to its thermostat).
+        self.store_estimate_is_minimum = False
+        # The end of the last reheat that was not a buffer run (a satisfied
+        # cylinder is judged on it), and the end of the last buffer run a
+        # cut-out ended since then (only the words of a "no flame" line).
+        self._last_own_reheat_ts: float | None = None
+        self._buffer_cut_out_ts: float | None = None
         self._handback_done = False
         self._vacation_returned = False
         self._vacation_armed = False
@@ -1009,6 +1057,16 @@ class HotWaterController:
     def _hhmm(self, ts: float) -> str:
         return self._dt(ts).strftime("%H:%M")
 
+    def _day_hhmm(self, ts: float, now: float) -> str:
+        """``HH:MM`` today, ``yesterday HH:MM`` the day before, else the
+        weekday too (the manager's activity log shows another day so)."""
+        when, today = self._dt(ts).date(), self._dt(now).date()
+        if when == today:
+            return self._hhmm(ts)
+        if (today - when).days == 1:
+            return f"yesterday {self._hhmm(ts)}"
+        return self._dt(ts).strftime("%a %H:%M")
+
     def _clock(self, now: float, lines: list[str]) -> None:
         last = self._last_step
         if last is None or now >= last - CLOCK_BACK_S:
@@ -1047,10 +1105,14 @@ class HotWaterController:
             summary = getattr(self, name)
             if summary is not None and summary.stopped_ts is not None:
                 summary.stopped_ts = min(summary.stopped_ts, now)
-        if self._last_non_buffer_fail_ts is not None:
-            self._last_non_buffer_fail_ts = min(self._last_non_buffer_fail_ts, now)
         if self.last_satisfied_ts is not None:
             self.last_satisfied_ts = min(self.last_satisfied_ts, now)
+        if self._last_buffer_end_ts is not None:
+            self._last_buffer_end_ts = min(self._last_buffer_end_ts, now)
+        if self._last_own_reheat_ts is not None:
+            self._last_own_reheat_ts = min(self._last_own_reheat_ts, now)
+        if self._buffer_cut_out_ts is not None:
+            self._buffer_cut_out_ts = min(self._buffer_cut_out_ts, now)
         if self.last_full_cycle_ts is not None:
             self.last_full_cycle_ts = min(self.last_full_cycle_ts, now)
         if self._active_since is not None:
@@ -1201,10 +1263,10 @@ class HotWaterController:
 
     # -- idle ----------------------------------------------------------
 
-    def _gap_ok(self, now: float, *, buffer: bool = False) -> bool:
-        """No reheat in the last ``min_gap_s``.  For a buffer attempt a failed
-        attempt does not count (the lockout is its own)."""
-        ts = self._last_non_buffer_fail_ts if buffer else self._last_reheat_ts()
+    def _gap_ok(self, now: float) -> bool:
+        """No reheat in the last ``min_gap_s`` (anchor, early, join and
+        timed runs; a buffer attempt does not ask, 2.28.1)."""
+        ts = self._last_reheat_ts()
         return ts is None or now - ts >= self.cfg.min_gap_s
 
     def _last_reheat_ts(self) -> float | None:
@@ -1310,7 +1372,13 @@ class HotWaterController:
             return None
         if self.buffer_lockout_until is not None and now < self.buffer_lockout_until:
             return None
-        if not self._gap_ok(now, buffer=True):
+        # No reheat gap (owner, 6 Dec 2026): a reheat that ended minutes ago
+        # leaves the cylinder near full, and the run then lasts while the
+        # room calls (the judge reads neither S1 nor S2 for it); the lockout
+        # and the episode rule below keep attempts from repeating, and the
+        # spacing bounds them whatever the last one's ending.
+        if (self._last_buffer_end_ts is not None
+                and now - self._last_buffer_end_ts < cfg.buffer_min_spacing_s):
             return None
         if (self._attempt_snapshot is not None
                 and self._attempt_snapshot == inp.room_heatup_episodes):
@@ -1372,6 +1440,11 @@ class HotWaterController:
     def _start(self, kind: RunKind, now: float, lines: list[str], *, full: bool | None = None,
                anchor_index: int = -1, text: str = "") -> Command | None:
         cfg = self.cfg
+        if kind is RunKind.BUFFER:
+            # Never the weekly full cycle (a pending one waits for the next
+            # run of another kind): a buffer run serves a room and ends with
+            # its call, which a cycle to 59-60 °C must not.
+            full = False
         if full is None:
             full = kind is not RunKind.TIMED and full_cycle_due(
                 self._dt(now), anchor_index, self.last_full_cycle_ts, cfg,
@@ -1672,11 +1745,13 @@ class HotWaterController:
         if run.blind:
             return OUTCOME_UNSEEN
         age = self.cfg.satisfied_max_age_s
-        last = self._last_reheat_ts()
+        last = self._last_own_reheat_ts
         if (self.last_run_result == RESULT_REHEAT and last is not None
                 and self.last_full_cycle_ts == last and 0.0 <= now - last <= age):
-            # The last reheat is the completed full cycle (its end is the
-            # full cycle's: ``_account``).
+            # The last reheat that was not a buffer run is the completed full
+            # cycle (its end is the full cycle's: ``_account``).  A buffer
+            # run since does not count either way: its flame is the room's,
+            # so it says nothing of the cylinder (review 7 delta D-BLOCKER 1).
             return OUTCOME_SATISFIED
         if (run.kind in _BY_HAND and self.last_run_result == RESULT_SATISFIED
                 and self.last_satisfied_ts is not None
@@ -1688,7 +1763,7 @@ class HotWaterController:
         outcome = run.no_flame_outcome
         waited = (run.no_flame_used + 1) * self.cfg.no_flame_s / 60
         if outcome == OUTCOME_SATISFIED:
-            last = self._last_reheat_ts()
+            last = self.last_full_cycle_ts
             ago = _hours_minutes(now - last) if last is not None else "?"
             return ("Hot water run ends: the cylinder did not ask for heat (full cycle "
                     f"{ago} ago): nothing to do")
@@ -1700,10 +1775,22 @@ class HotWaterController:
             return ("Hot water run ends: no flame seen since the pipe sensors reported again "
                     "(a flame while they were stale cannot be seen)")
         if outcome == OUTCOME_NO_FLAME:
+            full = ""
+            cut = self._buffer_cut_out_ts
+            if cut is not None and 0.0 <= now - cut <= self.cfg.satisfied_max_age_s:
+                # Only the words: a buffer run may really have filled the
+                # cylinder to its thermostat, or its cut-out was the room's
+                # own (a dead valve): the alarm stands either way.
+                # Only within ``satisfied_max_age_s`` (an older cut-out says
+                # nothing of the cylinder now), and the field is kept: the
+                # next alarm in that time may have the same cause.
+                full = (f"; a buffer run ended at a cut-out at "
+                        f"{self._day_hhmm(cut, now)}, so the cylinder may simply "
+                        "be full: if the taps run hot, nothing is wrong")
             return WarningLine(
                 "Hot water run ends: the zone switched on but the boiler did not fire (no "
                 f"flame in {waited:.0f} min): check the boiler's display, the cylinder "
-                "thermostat and the hot water zone valve")
+                f"thermostat and the hot water zone valve{full}")
         return f"Hot water run ends: no flame in {waited:.0f} min"
 
     def _follow_up_switch_on(self, inp: ControllerInputs, lines: list[str]) -> Command | None:
@@ -1807,17 +1894,34 @@ class HotWaterController:
             if verdict is BufferVerdict.SUCCESS:
                 self._buffer_done(run, "success", now, run.buffer.detail, lines)
         reason = run.judge.update(view, inp.events, hot_water_only=not inp.zones_calling,
+                                  zone_unknown=bool(inp.zones_unknown),
                                   pause_points=inp.pause_points or None)
         if reason is not None and run.buffer is not None and run.buffer_outcome is None:
             # The run's own rules ended it before the buffer judge had a verdict.
             if reason in (StopReason.EFFICIENT, StopReason.ALREADY_FULL):
+                # (Not for a buffer run since 2.28.1: kept for a judge that
+                # reads them.)
                 self._buffer_done(run, "success", now, f"stopped at {reason.value}", lines,
                                   carries_on=False)
             elif reason is StopReason.CUT_OUT:
                 self._buffer_done(run, "failed", now, "cut-out", lines)
                 self.buffer_lockout_until = now + self.cfg.buffer_lockout_s
+            elif reason is StopReason.ROOM_CALL_ENDED and run.buffer.relight_ts is not None:
+                # The flame stayed on from the relight until the room's call
+                # ended: the buffer did its job.
+                self._buffer_done(run, "success", now, "no cut-out until no room called",
+                                  lines, carries_on=False)
+            elif reason is StopReason.ROOM_CALL_ENDED:
+                self._buffer_done(run, "no_relight", now, "no room calls any more", lines)
             else:
                 self._buffer_done(run, "no_relight", now, reason.value, lines)
+        elif reason is StopReason.CUT_OUT and run.kind is RunKind.BUFFER:
+            # A cut-out with hot water on after the attempt helped: the
+            # cylinder takes no more.  The lockout keeps the next room's
+            # attempt off it (owner's 30 min).
+            self.buffer_lockout_until = now + self.cfg.buffer_lockout_s
+            lines.append("Buffer run: a cut-out with hot water on, the cylinder takes no more; "
+                         f"no buffer attempt for {self.cfg.buffer_lockout_s / 60:.0f} min")
         return reason
 
     def _buffer_done(self, run: _Run, outcome: str, now: float, detail: str,
@@ -1828,8 +1932,9 @@ class HotWaterController:
             self.buffer_attempts_today[-1] = (ts, outcome)
         text = {"success": "Buffer attempt helped", "failed": "Buffer attempt failed",
                 "no_relight": "Buffer attempt ended"}[outcome]
-        lines.append(f"{text}: {detail}" + ("; carries on as an everyday run"
-                                            if outcome == "success" and carries_on else ""))
+        lines.append(f"{text}: {detail}" + (
+            "; carries on until no room calls, a cut-out or the cap"
+            if outcome == "success" and carries_on else ""))
         if outcome == "failed":
             lines[-1] += f"; no buffer attempt for {self.cfg.buffer_lockout_s / 60:.0f} min"
 
@@ -1875,7 +1980,11 @@ class HotWaterController:
                                        "cut-out)",
             StopReason.BUFFER_FAILED: "the buffer attempt failed",
             StopReason.BUFFER_NO_RELIGHT: "no relight after the buffer attempt",
+            StopReason.ROOM_CALL_ENDED: (f"no room has called for heat for "
+                                         f"{self.cfg.buffer_room_end_hold_s / 60:.0f} min"),
         }.get(reason, reason.value)
+        if run.kind is RunKind.BUFFER and reason is StopReason.CUT_OUT:
+            nice = "a cut-out with hot water on"
         return f"Hot water run ends: {nice}{burn}"
 
     # -- the end of a run ----------------------------------------------
@@ -1924,12 +2033,33 @@ class HotWaterController:
         """What a run that has ended changes: the last reheat, the full cycle,
         the counters of runs that failed."""
         reason = summary.stop_reason
+        buffer = run.kind is RunKind.BUFFER
+        if buffer:
+            self._last_buffer_end_ts = summary.stopped_ts
+            if run.saw_flame and not self.store_estimate_is_minimum:
+                self.store_estimate_is_minimum = True
+                lines.append("The cylinder may now be hotter than the store estimate, up to "
+                             "its thermostat (60-65 °C): test bath water by hand")
+            if reason in (StopReason.CUT_OUT, StopReason.BUFFER_FAILED):
+                self._buffer_cut_out_ts = summary.stopped_ts
+        elif summary.counts_as_reheat and summary.store_estimate_c is not None:
+            self.store_estimate_is_minimum = False
         if summary.counts_as_reheat:
+            # A buffer run's reheat is booked as in 2.28.0 (the skip rule,
+            # the gap, the store estimate and the 12-hour check read it), but
+            # its flame is the room's: it never changes the memory a satisfied
+            # cylinder is judged on (``last_run_result``, the last reheat of
+            # another kind), so it can neither make the next run "satisfied"
+            # nor turn a satisfied one after the full cycle into "no flame"
+            # (review 7 MAJOR 2 and its delta's D-BLOCKER 1).  Nor does it
+            # clear a standing "no flame" warning (second delta, MINOR 2):
+            # that stays until a reheat of another kind.
             self.last_reheat = summary
-            self.last_run_result = RESULT_REHEAT
-            self.no_flame = False
-            if reason is not StopReason.BUFFER_FAILED:
-                self._last_non_buffer_fail_ts = summary.stopped_ts
+            if not buffer:
+                self.no_flame = False
+                self.last_run_result = RESULT_REHEAT
+                self._last_own_reheat_ts = summary.stopped_ts
+                self._buffer_cut_out_ts = None
         if run.full_cycle:
             done = reason in (StopReason.FULL_CYCLE_DONE, StopReason.FULL_CYCLE_CAP,
                               StopReason.TIMED_DONE)
@@ -2023,6 +2153,7 @@ class HotWaterController:
         reason = None
         if not run.judge.stopped:
             reason = run.judge.update(inp.view, inp.events, hot_water_only=not inp.zones_calling,
+                                      zone_unknown=bool(inp.zones_unknown),
                                       pause_points=inp.pause_points or None)
             if reason is not None:
                 summary = run.judge.summary()
@@ -2267,6 +2398,7 @@ class HotWaterController:
         if inp.tado_heat_shown is True and self._heat_is_new(run, inp, ref):
             what, by = "the zone shows heat", "zone"
         elif (run.kind not in _ROOM_LOAD and not inp.zones_calling
+              and not inp.zones_unknown
               and self._flame_after(inp, self._flame_sends(run, sends, inp),
                                     self.cfg.flame_confirm_s)):
             what, by = "the boiler lit with no zone calling", "flame"
@@ -2436,6 +2568,12 @@ class HotWaterController:
         if run.buffer is not None and run.buffer.verdict is BufferVerdict.PENDING \
                 and run.buffer_outcome is None:
             return Phase.BUFFER_TRIAL, "judging the buffer attempt"
+        if run.kind is RunKind.BUFFER and judge.room_end_since is not None:
+            end = judge.room_end_since + self.cfg.buffer_room_end_hold_s
+            return Phase.HEATING, (f"buffer run: no room calls; ends at {self._hhmm(end)} "
+                                   "unless one calls again")
+        if run.kind is RunKind.BUFFER and judge.first_on_ts is not None:
+            return Phase.HEATING, "buffer run: on until no room calls, a cut-out or the cap"
         if judge.first_on_ts is None:
             return Phase.CALLING, "waiting for the flame"
         if run.full_cycle and judge.past_first_cut_out:
@@ -2529,12 +2667,15 @@ class HotWaterController:
             "run_summary": self.run.to_dict() if self.run else None,
             "stop": self._stop.to_dict() if self._stop else None,
             "last_reheat": self.last_reheat.to_dict() if self.last_reheat else None,
-            "last_non_buffer_fail_ts": self._last_non_buffer_fail_ts,
             "last_full_cycle_ts": self.last_full_cycle_ts,
             "last_full_cycle_basis": self.last_full_cycle_basis,
             "full_cycle_pending": self.full_cycle_pending,
             "buffer_lockout_until": self.buffer_lockout_until,
             "attempt_snapshot": self._attempt_snapshot,
+            "last_buffer_end_ts": self._last_buffer_end_ts,
+            "store_estimate_is_minimum": self.store_estimate_is_minimum,
+            "last_own_reheat_ts": self._last_own_reheat_ts,
+            "buffer_cut_out_ts": self._buffer_cut_out_ts,
             "buffer_attempts_today": [[ts, what] for ts, what in self.buffer_attempts_today],
             "tado_calls_today": self.tado_calls_today, "day": self._day,
             "last_command": list(self.last_command) if self.last_command else None,
@@ -2602,7 +2743,8 @@ class HotWaterController:
         self.last_reheat = RunSummary.from_dict(last) if last else None
         if self.last_reheat is not None and self.last_reheat.stopped_ts is not None:
             self.last_reheat.stopped_ts = min(self.last_reheat.stopped_ts, now)
-        self._last_non_buffer_fail_ts = _clamp(_opt(data.get("last_non_buffer_fail_ts")), now)
+        # (A 2.28.0 save's ``last_non_buffer_fail_ts`` is not read: buffer
+        # attempts have no reheat gap since 2.28.1.)
         self.last_full_cycle_ts = _clamp(_opt(data.get("last_full_cycle_ts")), now)
         basis = data.get("last_full_cycle_basis")
         self.last_full_cycle_basis = basis if isinstance(basis, str) else None
@@ -2610,6 +2752,16 @@ class HotWaterController:
         lockout = _opt(data.get("buffer_lockout_until"))
         self.buffer_lockout_until = None if lockout is None else min(
             lockout, now + cfg.buffer_lockout_s)
+        # (2.28.0 saves: no buffer run's end known, the estimate an estimate.)
+        self._last_buffer_end_ts = _clamp(_opt(data.get("last_buffer_end_ts")), now)
+        self.store_estimate_is_minimum = _bool(data.get("store_estimate_is_minimum", False))
+        # A save without it (2.28.0): the last reheat, unless a buffer run's
+        # (then none: no satisfied cylinder until a reheat of another kind).
+        if "last_own_reheat_ts" in data:
+            self._last_own_reheat_ts = _clamp(_opt(data.get("last_own_reheat_ts")), now)
+        elif self.last_reheat is not None and self.last_reheat.kind != RunKind.BUFFER.value:
+            self._last_own_reheat_ts = self.last_reheat.stopped_ts
+        self._buffer_cut_out_ts = _clamp(_opt(data.get("buffer_cut_out_ts")), now)
         snapshot = data.get("attempt_snapshot")
         self._attempt_snapshot = ({str(k): int(v) for k, v in snapshot.items()}
                                   if isinstance(snapshot, dict) else None)
@@ -2751,9 +2903,14 @@ class HotWaterController:
             # its own (the previous build): checked again a lag from now.
             run.verify_until_ts = now + cfg.verify_s
         if run.live:
+            cap_end = run.started_ts + (cfg.full_cycle_timer_s if run.full_cycle
+                                        else cfg.run_cap_s)
+            # (A 2.28.0 buffer run that was the full cycle keeps its 120-min
+            # Tado timer, but its cap is a run's.)
+            cap = (f", its cap at {self._hhmm(cap_end)}" if cap_end < timer_end else "")
             self._notes.append(f"Hot water: resumed a {run.kind.value} run started at "
                                f"{self._hhmm(run.started_ts)}, timer until "
-                               f"{self._hhmm(timer_end)}")
+                               f"{self._hhmm(timer_end)}{cap}")
         else:
             self._notes.append(f"Hot water: resumed a {run.kind.value} run whose switch-on Tado "
                                "has not taken yet: trying again until "

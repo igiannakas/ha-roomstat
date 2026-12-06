@@ -940,6 +940,38 @@ class RecoveryConfig:
 
 
 # ---------------------------------------------------------------------------
+# Comfort state (sensor.<room>_comfort, comfort.py; 2.28.1)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ComfortConfig:
+    """How the comfort state reads a room against the target it is
+    regulated to (``comfort.ComfortTracker``).
+
+    ``band_c``: on target within this either side (the owner's Heating
+    insights dashboard counted "too cold" / "too warm" at 0.3 °C before
+    2.28.1).  ``hysteresis_c``: a room over or under the band leaves that
+    side only once it is this much back inside, so a room sitting on the
+    line does not flap; a target move smaller than the band does not
+    reclassify the room (see comfort.py).  ``keep_s``: a saved memory older
+    than this is not taken back (nothing was regulated meanwhile: the start
+    counts as heating resumed), as the hold's integral
+    (``INTEGRAL_KEEP_S``).  ``warming_max_s``: a warm-up (a target rise of
+    the band or more, or heating resumed with the room under the band) that
+    has not reached the band within this long reads too cold until it
+    arrives or the target next rises by the band or more.  3 h, fixed, not
+    learned: the longest heat-ups recorded here took about 2 h 15 min (the
+    living room's 06:00 of 5 Dec 2026, 133 min), and preheat's longest is
+    4 h (CLAUDE.md, "Comfort state").
+    """
+
+    band_c: float = 0.3
+    hysteresis_c: float = 0.05
+    keep_s: float = 3600.0
+    warming_max_s: float = 10800.0
+
+
+# ---------------------------------------------------------------------------
 # Out-of-band alarm (binary_sensor.<room>_out_of_band)
 # ---------------------------------------------------------------------------
 
@@ -1112,8 +1144,9 @@ class HotWaterConfig:
         join_burn_s / join_burn_min_firing_s: in the last 15 min before an
         anchor, a room burn already firing for 2 min is joined.
         skip_window_s / min_gap_s: no run if another reheat ended in the 90
-        min before the anchor, and no scheduled or buffer run within 90 min
-        of the last reheat.  flow_setting_c: the flow setting the stop
+        min before the anchor, and no scheduled run within 90 min of the
+        last reheat (a buffer run asks for no gap since 2.28.1: owner, 6 Dec
+        2026, "Let it start again if the room ends up cycling").  flow_setting_c: the flow setting the stop
         rules read (64 °C).
 
     Stopping (``stop_mode``: adaptive, efficient, conservative or cut_out):
@@ -1141,7 +1174,29 @@ class HotWaterConfig:
         the return is this much below the pre-attempt relight return
         (cycling restarts were at 59.2-60.1 °C).  buffer_no_relight_s:
         no relight in 8 min means the room's call ended.  buffer_lockout_s:
-        no buffer attempt for 30 min after a failure (owner, 5 Dec 2026).
+        no buffer attempt for 30 min after a failure (owner, 5 Dec 2026), or
+        after a buffer run a cut-out with hot water on ended (the cylinder
+        takes no more; 2.28.1).  A buffer run is not stopped by S1 or S2: it
+        lasts until no room calls, a cut-out, the call ending or the cap.
+        buffer_room_end_hold_s: "no room calls" ends a buffer run only once
+        no watched zone has called for this long (240 s).  A zone's heating %
+        comes from the Tado cloud: the owner's instance refreshes Tado every
+        3 min (an ``update_entity`` automation; Home Assistant's own interval
+        is 5 min while a zone heats), and once 30 s after each command, so a
+        single poll's 0 (a valve pulsing in hold) stands for up to about 180
+        s; 240 s outlasts it with a minute to spare.  A room that really
+        stops costs at most 4 more minutes of hot water, which the cylinder
+        takes or S3 ends at a cut-out.  buffer_min_spacing_s: no buffer
+        attempt within 10 min of the end of the last buffer run, whatever its
+        ending (insurance against episode-rate ping-pong: a run the room's
+        call ended sets no lockout).  zone_unknown_keep_s: a zone whose
+        heating sensor (or circuit select) is unavailable or unknown keeps
+        its last reading this long, both ways (600 s: a failed Tado refresh
+        marks every zone, the hot water zone too, unavailable until the
+        next one, 3-5 min).  After it, a zone with no reading counts as not
+        calling for a buffer run's end and the attempts, and as one that
+        may call for confirming a switch-on by a flame and for the full
+        cycle's pause.
         A failed attempt costs almost nothing (the room was already making
         the boiler cycle; the attempt adds one switch-on and one stop), a
         heavy draw can empty the 177-litre cylinder within the hour, and
@@ -1257,6 +1312,9 @@ class HotWaterConfig:
     buffer_no_relight_s: float = 480.0
     buffer_lockout_s: float = 1800.0
     buffer_room_stop_guard_s: float = 180.0
+    buffer_room_end_hold_s: float = 240.0
+    buffer_min_spacing_s: float = 600.0
+    zone_unknown_keep_s: float = 600.0
     full_cycle_weekday: int = 6
     full_cycle_anchor: int = 0
     full_cycle_interval_days: int = 7

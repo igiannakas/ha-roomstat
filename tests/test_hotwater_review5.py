@@ -411,6 +411,8 @@ def _room_load_run(kind):
 class TestARoomsFlameNeverConfirmsARoomLoadRun:
     @pytest.mark.parametrize("kind", [Kind.EARLY, Kind.JOIN, Kind.BUFFER])
     def test_not_confirmed_by_the_flame(self, kind):
+        # (A buffer run is still on here: its end for "no room calls" waits
+        # for the hold, 240 s, since 2.28.1.)
         b = _room_load_run(kind)
         run = b.c._run
         assert run is not None and not run.confirmed and run.confirmed_by is None

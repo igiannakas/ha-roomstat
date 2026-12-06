@@ -86,6 +86,11 @@ def hot_water_attributes(manager: Any, now: float) -> dict[str, Any]:
         "run_full_cycle": ctl.run_is_full_cycle if run is not None else None,
         "fill_gauge_pct": ctl.fill_gauge_pct(manager.observer.view(now)),
         "store_estimate_c": half_degrees(ctl.store_estimate_c(now)),
+        # True from the end of any buffer run that saw a flame until the next
+        # reheat that books an estimate: the cylinder may be hotter than the
+        # estimate, up to its thermostat (60-65 °C).  Fixed between run ends
+        # (recorded).
+        "store_estimate_is_minimum": ctl.store_estimate_is_minimum,
         "last_reheat_at": iso(last.stopped_ts) if last is not None else None,
         "last_reheat_kind": last.kind if last is not None else None,
         "last_reheat_first_burn_min": minutes(last.first_burn_s) if last is not None else None,

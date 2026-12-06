@@ -41,6 +41,18 @@ met, or one whose flame-out is only seen up to two minutes after the peak) takes
 it as its first burn, unless that burn ends within 90 s of the switch-on: the
 room's cut-out says nothing of the hot water, and the next burn is the run's.
 
+A buffer run (kind ``buffer``, :data:`BUFFER_KIND`) is there for a room's
+heat-up, not for the cylinder, so S1 and S2 are not read: right after a
+reheat the cylinder is near the state they look for and they would end it
+within minutes while the room still cycles (6 Dec 2026: the early run ended
+at the efficient point at 06:57:26, the room cut out at 07:04:35 and 07:10).
+It ends instead (``ROOM_CALL_ENDED``) once no watched zone has called for
+heat for ``buffer_room_end_hold_s`` (240 s, longer than one Tado cloud
+poll, so a single 0 poll does not end it): its job is done.  The hold's
+start (``room_end_since``) is saved with the judge; a save without it starts
+the hold at the first step after the restart.  S3 (a cut-out with hot water on: the
+cylinder takes no more), S4 and S5 apply as to any run.
+
 A full cycle skips S1-S3 and carries on through the cycling.  It is complete
 at the earlier of (a) the cut-out of the burn that follows a pause of 5 min
 or more in which no room called (the store is then at 59-60 °C; the
@@ -91,6 +103,7 @@ class StopReason(StrEnum):
     NO_FLAME = "no_flame"
     BUFFER_FAILED = "buffer_failed"
     BUFFER_NO_RELIGHT = "buffer_no_relight"
+    ROOM_CALL_ENDED = "room_call_ended"
     FULL_CYCLE_DONE = "full_cycle_done"
     FULL_CYCLE_CAP = "full_cycle_cap"
     MODE_OFF = "mode_off"
@@ -102,13 +115,17 @@ class StopReason(StrEnum):
 
 
 # A run that ended here has put its heat in the cylinder: it counts as a
-# reheat (skips the next anchor within 90 min, holds buffer use off, and
-# resets the 12-hour alert).  Section 3.4: a buffer run that ends at a
+# reheat (skips the next anchor within 90 min, keeps scheduled runs off for
+# 90 min, and resets the 12-hour alert; buffer attempts ignore it since
+# 2.28.1).  Section 3.4: a buffer run that ends at a
 # cut-out counts, failures included (a joint cut-out means the store is at
 # least as full as at an everyday first cut-out).  A full cylinder
 # (ALREADY_FULL) counts too: it is at its cut-out level by the pipes' own
 # word.  Not the endings that tell nothing about the store (no flame, a
-# switch-off, a failed command, the call ended by something else).
+# switch-off, a failed command, the call ended by something else, a buffer
+# run ended because no room calls any more: how full it left the cylinder
+# depends on how full it was, so the next anchor still runs and S1 stops it
+# if the cylinder is full).
 _REHEATS = frozenset({
     StopReason.ALREADY_FULL, StopReason.EFFICIENT, StopReason.CUT_OUT,
     StopReason.CAP, StopReason.FULL_CYCLE_DONE, StopReason.FULL_CYCLE_CAP,
@@ -128,6 +145,9 @@ STORE_C_BY_REASON: dict[StopReason, float] = {
     StopReason.FULL_CYCLE_CAP: 59.0,
     StopReason.TIMED_DONE: 54.0,
 }
+
+# The kind of a buffer run (the controller's ``RunKind.BUFFER``).
+BUFFER_KIND = "buffer"
 
 STOP_MODES = ("adaptive", "efficient", "conservative", "cut_out")
 
@@ -230,7 +250,9 @@ class RunJudge:
     was switched on (the no-flame and cap clocks).  ``full_cycle``: the
     weekly 59-60 °C cycle.  ``skip_already_full``: leave out S1 (a run that
     joins a burn already under way, and a buffer success: the pipes' gap then
-    carries a room's load).
+    carries a room's load).  A buffer run (``kind`` :data:`BUFFER_KIND`)
+    reads neither S1 nor S2 and ends when no room calls any more (module
+    docstring); it is taken from the kind, so a saved judge needs no field.
 
     Not saved with the controller's other state?  It is: :meth:`to_dict` and
     :meth:`restore` carry a run across a restart, which the observer (not
@@ -246,6 +268,7 @@ class RunJudge:
         self.started_ts = started_ts
         self.full_cycle = full_cycle
         self.skip_already_full = skip_already_full
+        self.room_buffer = kind == BUFFER_KIND
         mode = cfg.stop_mode if cfg.stop_mode in STOP_MODES else "adaptive"
         self._mode = mode
         # The first flame of the run and the state of its burns.
@@ -266,6 +289,8 @@ class RunJudge:
         self._room_in_pause = False
         self._qualified = False
         self._fit_c: float | None = None
+        # A buffer run: since when no watched zone has called (None: one calls).
+        self._room_end_since: float | None = None
         # The outcome.
         self._reason: StopReason | None = None
         self._stopped_ts: float | None = None
@@ -282,6 +307,12 @@ class RunJudge:
     @property
     def reason(self) -> StopReason | None:
         return self._reason
+
+    @property
+    def room_end_since(self) -> float | None:
+        """A buffer run: since when no watched zone has called (None while
+        one calls, and for every other run)."""
+        return self._room_end_since
 
     @property
     def first_on_ts(self) -> float | None:
@@ -320,11 +351,17 @@ class RunJudge:
     # ------------------------------------------------------------------
 
     def update(self, view: ObserverView, events: list[BurnerEvent], *,
-               hot_water_only: bool,
+               hot_water_only: bool, zone_unknown: bool = False,
                pause_points: Sequence[tuple[float, float]] | None = None) -> StopReason | None:
         """Take one step: the observer's picture, the events since the last
         step, and whether no room is calling.  Returns the reason the run
         stops now (and every time after), else None.
+
+        ``zone_unknown``: a watched zone's state is not known (its sensor
+        unavailable).  The full cycle's pause then does not count as one
+        with only hot water calling (it may have had a room); a buffer run's
+        end reads ``hot_water_only`` alone (the manager keeps a zone's last
+        known value for a while, ``zone_unknown_keep_s``).
 
         ``pause_points``: the observer's ``pause_points()``, read when a
         flame lights after a pause with no room calling, for the store fit.
@@ -333,7 +370,7 @@ class RunJudge:
             return self._reason
         now = view.ts
         self._last_ts = now
-        if self._pause_open and not hot_water_only:
+        if self._pause_open and (not hot_water_only or zone_unknown):
             self._room_in_pause = True
         if (self._first_on_ts is None and view.lit and view.flame_on_ts is not None
                 and view.flame_on_ts <= now):
@@ -345,6 +382,16 @@ class RunJudge:
             stop = self._take(event, pause_points)
             if stop is not None:
                 return self._stop(stop, now)
+        if self.room_buffer:
+            # A buffer run is for a room's heat-up: once no zone has called
+            # for the hold, its job is done (a cut-out among the events wins
+            # above).  The hold outlasts one cloud poll's 0.
+            if not hot_water_only:
+                self._room_end_since = None
+            elif self._room_end_since is None:
+                self._room_end_since = now
+            elif now - self._room_end_since >= self._cfg.buffer_room_end_hold_s:
+                return self._stop(StopReason.ROOM_CALL_ENDED, now)
         stop = self._time_rules(view, now)
         if stop is not None:
             return self._stop(stop, now)
@@ -363,7 +410,7 @@ class RunJudge:
         self.started_ts += delta_s
         self._last_ts += delta_s
         for name in ("_first_on_ts", "_eff_since", "_eff_off_since", "_first_cut_out_ts",
-                     "_stopped_ts"):
+                     "_stopped_ts", "_room_end_since"):
             value = getattr(self, name)
             if value is not None:
                 setattr(self, name, value + delta_s)
@@ -478,7 +525,7 @@ class RunJudge:
     def _pipe_rules(self, view: ObserverView, now: float, since_flame: float) -> StopReason | None:
         """S1 and S2 on the first burn."""
         cfg = self._cfg
-        if self.full_cycle or self._mode == "cut_out":
+        if self.full_cycle or self.room_buffer or self._mode == "cut_out":
             return None
         flow, ret, slope = view.flow_c, view.return_c, view.flow_slope_c_per_min
         if flow is None or ret is None:
@@ -552,7 +599,7 @@ class RunJudge:
             "eff_since": self._eff_since, "eff_off_since": self._eff_off_since, "heavy": self._heavy,
             "first_cut_out_ts": self._first_cut_out_ts, "pause_open": self._pause_open,
             "room_in_pause": self._room_in_pause, "qualified": self._qualified,
-            "fit_c": self._fit_c,
+            "fit_c": self._fit_c, "room_end_since": self._room_end_since,
             "reason": self._reason.value if self._reason else None,
             "stopped_ts": self._stopped_ts, "last_ts": self._last_ts,
         }
@@ -585,6 +632,9 @@ class RunJudge:
         judge._room_in_pause = bool(data.get("room_in_pause", False))
         judge._qualified = bool(data.get("qualified", False))
         judge._fit_c = _opt(data.get("fit_c"))
+        # (A save from before 2.28.1's hold: the hold starts again at the
+        # first step that sees no zone calling.)
+        judge._room_end_since = _opt(data.get("room_end_since"))
         reason = data.get("reason")
         judge._reason = StopReason(reason) if reason else None
         judge._stopped_ts = _opt(data.get("stopped_ts"))
@@ -596,7 +646,7 @@ class RunJudge:
         self.started_ts = min(self.started_ts, now)
         self._last_ts = min(self._last_ts, now)
         for name in ("_first_on_ts", "_eff_since", "_eff_off_since", "_first_cut_out_ts",
-                     "_stopped_ts"):
+                     "_stopped_ts", "_room_end_since"):
             value = getattr(self, name)
             if value is not None and value > now:
                 setattr(self, name, now)

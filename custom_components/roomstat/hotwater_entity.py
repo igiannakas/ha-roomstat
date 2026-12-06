@@ -300,6 +300,9 @@ class HotWaterManager:
         self._room_pushing: dict[str, bool] = {}
         self._room_stopped_ts: float | None = None
         self._last_calling: frozenset[str] = frozenset()
+        # Each zone's last known reading (calling, when read): kept for
+        # ``zone_unknown_keep_s`` while its sensor is not known.
+        self._zone_known: dict[str, tuple[bool, float]] = {}
         self._last_error: str | None = None
         self._step_error: str | None = None
         # The last failure logged for each other part (repairs, tick, ...): a
@@ -802,22 +805,68 @@ class HotWaterManager:
     def _zone_heating(self, entity_id: str | None) -> float | None:
         return _float(self.hass.states.get(entity_id)) if entity_id else None
 
-    def _zones_calling(self) -> frozenset[str]:
-        """The zones that call for heat: a room whose Tado heating % is above
-        0, and the extra zones the same while their circuit is a heating one."""
-        calling: set[str] = set()
+    def _zones_calling(self, now: float | None = None) -> frozenset[str]:
+        """The zones that call for heat (``_zone_states``)."""
+        return self._zone_states(time.time() if now is None else now)[0]
+
+    def _zone_reads(self) -> dict[str, bool | None]:
+        """Each watched zone as read now: calling (True), not calling (False:
+        a real 0, or an extra zone on its no-heating circuit) or not known
+        (None: its heating sensor, or an extra zone's circuit select,
+        unavailable, unknown or missing).  A room with no heating sensor set
+        reads the coordinator's heating power, None there being 0 as
+        before (no sensor: not watched)."""
+        reads: dict[str, bool | None] = {}
         for link in self._rooms.values():
-            power = self._zone_heating(link.heating_entity_id)
-            if power is None and not link.heating_entity_id:
+            if link.heating_entity_id:
+                power = self._zone_heating(link.heating_entity_id)
+                reads[link.name] = None if power is None else power > 0
+            else:
                 power = (getattr(link.coordinator, "data", None) or {}).get("heating_power")
-            if isinstance(power, (int, float)) and power > 0:
-                calling.add(link.name)
+                reads[link.name] = isinstance(power, (int, float)) and power > 0
         for zone in extra_zones(self.entry.options):
             power = self._zone_heating(zone[EXTRA_ZONE_HEATING])
-            circuit = self.hass.states.get(zone[EXTRA_ZONE_CIRCUIT])
-            if power is not None and power > 0 and getattr(circuit, "state", None) != NO_HEATING_CIRCUIT:
-                calling.add(zone[EXTRA_ZONE_HEATING])
-        return frozenset(calling)
+            circuit = getattr(self.hass.states.get(zone[EXTRA_ZONE_CIRCUIT]), "state", None)
+            name = zone[EXTRA_ZONE_HEATING]
+            if power is not None and power <= 0:
+                reads[name] = False
+            elif circuit == NO_HEATING_CIRCUIT:
+                reads[name] = False
+            elif power is None or circuit in (None, "unknown", "unavailable", ""):
+                reads[name] = None
+            else:
+                reads[name] = True
+        return reads
+
+    def _zone_states(self, now: float) -> tuple[frozenset[str], frozenset[str]]:
+        """(calling, not known).  A zone not read now keeps its last known
+        value for ``zone_unknown_keep_s`` (a failed Tado refresh marks every
+        zone unavailable until the next one), both ways: calling if it last
+        called, known not calling if it last did not.  "Not known" is a zone
+        with no reading inside the keep time: for a flame's proof that no
+        zone calls, and for the full cycle's pause, such a zone may call
+        (the controller's ``zones_unknown``)."""
+        keep = self.controller.cfg.zone_unknown_keep_s
+        calling: set[str] = set()
+        unknown: set[str] = set()
+        for name, value in self._zone_reads().items():
+            if value is not None:
+                self._zone_known[name] = (value, now)
+                if value:
+                    calling.add(name)
+                continue
+            last = self._zone_known.get(name)
+            if last is not None and 0.0 <= now - last[1] <= keep:
+                # Kept both ways: calling stays calling, and not calling
+                # stays known not calling (a failed Tado refresh marks the
+                # rooms' sensors unavailable with the hot water zone: a
+                # flame then must still confirm our switch-on, fifth review
+                # MINOR 1; review 7 delta D-MAJOR 2).
+                if last[0]:
+                    calling.add(name)
+                continue
+            unknown.add(name)
+        return frozenset(calling), frozenset(unknown)
 
     # ------------------------------------------------------------------
     # The Tado water heater
@@ -960,7 +1009,7 @@ class HotWaterManager:
         if any(e.kind is BurnerEventKind.FLAME_ON for e in events):
             pause_points = tuple(self.observer.pause_points())
         # A room's burn: lit while a zone calls and no run of ours is on.
-        zones = self._zones_calling()
+        zones, unknown = self._zone_states(now)
         firing = None
         if view.lit and view.flame_on_ts is not None and zones and self.controller.run is None:
             firing = max(0.0, now - view.flame_on_ts)
@@ -978,6 +1027,7 @@ class HotWaterManager:
             tado_off_seen_ts=self.tado_off_seen_ts, mono=self.monotonic(),
             tado_state_ts=self.tado_state_ts, tado_unavailable=self.tado_unavailable,
             tado_overlay_on=self.tado_overlay_on, tado_held_off=self.tado_held_off,
+            zones_unknown=unknown,
         )
 
     async def _async_process(self, view: ObserverView, events: list[BurnerEvent]) -> None:

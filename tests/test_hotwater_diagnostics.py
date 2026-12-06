@@ -191,5 +191,6 @@ class TestRoomsAreUntouched:
             options={})
         report = await diagnostics.async_get_config_entry_diagnostics(rig.hass, room)
         assert set(report) == {"config_entry", "effective_selection", "proxy_entities",
-                               "states", "autotune", "preheat", "valve_lookahead"}
+                               "states", "autotune", "preheat", "valve_lookahead",
+                               "comfort"}
         assert report["effective_selection"]["source_entity_id"] == "climate.trv"

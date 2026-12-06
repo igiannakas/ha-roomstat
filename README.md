@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.0-blue)
+![Version](https://img.shields.io/badge/version-2.28.1-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -163,6 +163,16 @@ changes.
   reading and what the valve has been told. It also notes events (modes,
   schedule, windows, presence, failed commands) and what auto-tune changed
   or why it changed nothing. See [Activity log](#activity-log).
+- **A comfort state per room.** The **Comfort** sensor reads `on_target`,
+  `warming_up`, `too_cold`, `too_warm`, `cooling_down` or `not_heating`
+  (within 0.3 °C of the target counts as on target). A room above a target
+  that was just lowered (a schedule change, a Boost ending, Away) is cooling
+  down, not too warm, and a room below a target that was just raised is
+  warming up, not too cold, until it first gets there or for at most 3
+  hours. A change of the target smaller than 0.3 °C changes nothing. While
+  nobody is home a room above Away is cooling down, never too warm. Off,
+  summer mode, an open window and Frost protection read `not_heating`.
+  Count its states in a dashboard with History stats.
 - **A preset temperature takes effect without a reload.** Changing a
   preset's temperature (the number entities) is applied to the running
   room at once; upstream reloads the room for it. Any other setting still
@@ -574,17 +584,25 @@ return pipes to see what the burner does. It is one entry for the house:
   forward or added after heavy use. Between runs extra capacity comes only
   from buffer runs and the **Now** button.
 - **Buffer runs.** When a room's heat-up makes the boiler cut out and no hot
-  water is on, Roomstat switches hot water on to give the burner more to do.
-  It helped if the flame stays on for 6 minutes (or the return is 4 °C
-  lower); a cut-out within 6 minutes means it did not, hot water goes back
-  and no new attempt is made for 30 minutes. One attempt per room heat-up.
-  **Configure → Buffer runs** turns them off.
+  water is on, Roomstat switches hot water on to give the burner more to do,
+  however recently the cylinder was reheated (it may then end up hotter
+  than the usual 52–55 °C). It helped if the flame stays on for 6 minutes
+  (or the return is 4 °C lower); a cut-out within 6 minutes means it did
+  not, hot water goes back and no new attempt is made for 30 minutes. One
+  that helped stays on until no room has called for 4 minutes (a single
+  missed or zero reading of a room's heating does not end it), a cut-out
+  (the cylinder takes no more: again 30 minutes without an attempt) or 75
+  minutes. One attempt per room heat-up, and none in the 10 minutes after
+  a buffer run ends. After one, the water heater's `store_estimate_is_minimum`
+  says the cylinder may be hotter than its estimate (up to 60–65 °C):
+  test bath water by hand. **Configure → Buffer runs** turns them off.
 - **A full cycle every week**, on Sunday's 07:00 run (the day and run are in
   **Configure → Weekly full cycle**): it carries on through the
   cycling to about 59–60 °C (the store reaches it at the first pause of 5
   minutes with only hot water calling, or 60 minutes after the first
   cut-out). The rest of the week the cylinder sits at about 52–55 °C. A
-  cycle that is missed or interrupted stays pending and takes the next run.
+  cycle that is missed or interrupted stays pending and takes the next run
+  (not a buffer run).
   Water at 59–60 °C can scald: test bath water on that day.
 - **Away:** all runs go on, plus an arrival run when someone is due within 45
   minutes or is close and the last reheat is over 4 hours old (**Reduced**

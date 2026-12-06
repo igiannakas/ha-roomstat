@@ -17,7 +17,13 @@ import pytest
 
 from tests.ha_harness import _ROOT, e2e
 from tests.hotwater_rig import PRESENCE, utc
-from tests.test_hotwater_entity import OLD_WINDOWS, SATURDAY, aio, recorded_day
+from tests.test_hotwater_entity import (
+    OLD_WINDOWS,
+    OLD_WINDOWS_NO_BUFFER,
+    SATURDAY,
+    aio,
+    recorded_day,
+)
 
 pytestmark = e2e
 
@@ -244,7 +250,7 @@ class TestStatesByPhase:
     @aio
     async def test_during_a_run_and_after_it(self, monkeypatch):
         start = utc(4, 17, 0)
-        rig = await house(monkeypatch, start, OLD_WINDOWS)
+        rig = await house(monkeypatch, start, OLD_WINDOWS_NO_BUFFER)
         found = by_id(rig)
         await rig.replay(start, utc(4, 18, 50), outside=False)
         assert value(rig, f"sensor.{HW}_state") in ("calling", "heating")

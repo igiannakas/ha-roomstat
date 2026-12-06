@@ -14,7 +14,10 @@
   (state and what it was made with, one recorder row per decision) and the
   room's learned 30-minute recovery;
 * the valve look-ahead in use (climate_lookahead.py, only while its option
-  is on), with what its learning has seen.
+  is on), with what its learning has seen;
+* the comfort state (comfort.py, climate_comfort.py; 2.28.1): on target,
+  warming up, too cold, too warm, cooling down or not heating, knowing why
+  the target moved.
 """
 from __future__ import annotations
 
@@ -36,6 +39,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .autotune import STATUSES
+from .comfort import STATES as COMFORT_STATES
 from .const import CONF_KIND, DOMAIN, KIND_HOT_WATER
 from .preheat import STATES as PREHEAT_STATES
 from .regulation import MODES
@@ -261,7 +265,10 @@ async def async_setup_entry(
     activity = RoomstatActivitySensor(coordinator, entry)
     # Written by every cycle and every event (climate_activity.py).
     coordinator.activity_entity = activity
-    async_add_entities([entity, override, *tuning, activity])
+    comfort = RoomstatComfortSensor(coordinator, entry)
+    # Written when its state changes (climate_comfort.py).
+    coordinator.comfort_entity = comfort
+    async_add_entities([entity, override, *tuning, activity, comfort])
 
 
 class RoomstatTuningSensor(CoordinatorEntity, SensorEntity):
@@ -461,3 +468,57 @@ class RoomstatActivitySensor(CoordinatorEntity, SensorEntity):
             return {"log": climate.activity_log_lines()}
         except Exception:  # noqa: BLE001 - a state write must never fail on the log
             return {"log": []}
+
+
+class RoomstatComfortSensor(CoordinatorEntity, SensorEntity):
+    """The room's comfort state (2.28.1): ``on_target``, ``warming_up``,
+    ``too_cold``, ``too_warm``, ``cooling_down`` or ``not_heating``.
+
+    Unlike a template on the room and its target, it knows why a target
+    moved: a room over a target that was just lowered (a schedule step, a
+    Boost ending) is cooling down, not too warm; a room under a target that
+    was just raised is warming up, not too cold (comfort.py).  Its state
+    changes a handful of times a day and it has no attributes, so the
+    recorder writes a row only when the state changes.  Unavailable after a
+    failure of the rule, until a cycle evaluates it again.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "comfort"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(COMFORT_STATES)
+
+    def __init__(self, coordinator, entry: ConfigEntry) -> None:
+        """Initialize the comfort sensor."""
+        super().__init__(coordinator)
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_comfort"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device info so this entity appears on the same device."""
+        return DeviceInfo(identifiers={(DOMAIN, self._entry.entry_id)})
+
+    @property
+    def _climate(self) -> Any:
+        return getattr(self.coordinator, "climate_entity", None)
+
+    @property
+    def available(self) -> bool:
+        """Available once the room's climate entity is, unless the rule failed."""
+        climate = self._climate
+        if climate is None:
+            return False
+        try:
+            return bool(climate.comfort_state_available)
+        except Exception:  # noqa: BLE001 - a state write must never fail on it
+            return False
+
+    @property
+    def native_value(self) -> str | None:
+        """The comfort state (unknown before the room's first cycle)."""
+        climate = self._climate
+        try:
+            return None if climate is None else climate.comfort_state
+        except Exception:  # noqa: BLE001 - a state write must never fail on it
+            return None

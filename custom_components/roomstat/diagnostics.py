@@ -108,7 +108,17 @@ async def async_get_config_entry_diagnostics(
         "autotune": _autotune_snapshot(hass, config_entry),
         "preheat": _preheat_snapshot(hass, config_entry),
         "valve_lookahead": _lookahead_snapshot(hass, config_entry),
+        "comfort": _comfort_snapshot(hass, config_entry),
     }
+
+
+def _comfort_snapshot(hass: HomeAssistant, config_entry: ConfigEntry) -> dict[str, Any] | None:
+    """The comfort state (2.28.1): the state, its memory, why not heating."""
+    coordinator = hass.data.get(DOMAIN, {}).get(config_entry.entry_id)
+    climate = getattr(coordinator, "climate_entity", None)
+    if climate is None:
+        return None
+    return climate.comfort_state_diagnostics()
 
 
 def _lookahead_snapshot(hass: HomeAssistant, config_entry: ConfigEntry) -> dict[str, Any] | None:

@@ -347,8 +347,8 @@
               "hw_buffer_lockout_min": "Lockout after a failed attempt"
             },
             "data_description": {
-              "hw_buffer": "Switch hot water on at a room's cut-out so the boiler keeps burning instead of cycling. A failed attempt costs almost nothing.",
-              "hw_buffer_lockout_min": "No new buffer attempt for this long after one fails."
+              "hw_buffer": "Switch hot water on at a room's cut-out so the boiler keeps burning instead of cycling, even right after a reheat. It stays on until no room has called for 4 minutes, a cut-out or 75 minutes. A failed attempt costs almost nothing.",
+              "hw_buffer_lockout_min": "No new buffer attempt for this long after one fails, or after a cut-out ends one (the cylinder takes no more)."
             }
           },
           "away": {
@@ -668,6 +668,17 @@
       },
       "burn_joint_non_condensing_today": {
         "name": "Burn joint non-condensing today"
+      },
+      "comfort": {
+        "name": "Comfort",
+        "state": {
+          "on_target": "On target",
+          "warming_up": "Warming up",
+          "too_cold": "Too cold",
+          "too_warm": "Too warm",
+          "cooling_down": "Cooling down",
+          "not_heating": "Not heating"
+        }
       }
     },
     "button": {

@@ -40,6 +40,12 @@ pytestmark = e2e
 # same, test_hotwater_controller.py ``old_windows``).
 OLD_WINDOWS = {"hw_anchor_1": "18:45", "hw_anchor_2": "02:45", "hw_anchor_3": "10:45",
                "hw_full_cycle_weekday": "thu"}
+# The old windows with buffer runs off, for the tests of the anchor runs
+# themselves: the recording is open loop, and since 2.28.1 (no reheat gap
+# for a buffer attempt) the room's cut-out at 19:07:41, 6 min after the
+# 18:45 run's efficient stop, starts a buffer run at 19:13:09 (the 5 Dec
+# morning's the same at 06:38:47), which those tests are not about.
+OLD_WINDOWS_NO_BUFFER = {**OLD_WINDOWS, "hw_buffer": False}
 SATURDAY = {"hw_anchor_1": "02:45", "hw_anchor_2": "10:45", "hw_anchor_3": "21:00",
             "hw_full_cycle_weekday": "sat"}
 
@@ -208,10 +214,13 @@ class TestScheduledRuns:
         await rig.replay(start, utc(5, 14, 15))
         starts = [(t, d["time_period"]) for t, *_ in rig.starts() for d in [_[2]]]
         # 21:00 finds no flame; the zone shows the switch-on, so the no-flame
-        # retry sends nothing (third review, P2).
+        # retry sends nothing (third review, P2).  The buffer attempt is the
+        # room's cut-out at 06:38:47, 3 min after the early run's efficient
+        # stop (2.28.1: no reheat gap for a buffer attempt), and so the same
+        # heat-up episode makes none at 08:07:51 (2.28.0's).
         assert [(hm(t), p) for t, p in starts] == [
             ("21:00:00", "01:15:00"), ("06:30:51", "01:15:00"),
-            ("08:07:51", "01:15:00"), ("14:00:00", "01:15:00")]
+            ("06:38:47", "01:15:00"), ("14:00:00", "01:15:00")]
         stops = [t for t, *_ in rig.stops()]
         assert [hm(t) for t in stops][-1] == "14:05:00"
         # Only the two commands the design allows, and never an off (and the
@@ -254,11 +263,13 @@ class TestScheduledRuns:
     @aio
     async def test_the_run_stops_at_the_efficient_point_on_the_old_windows(self, monkeypatch):
         start = utc(4, 17, 0)
-        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS)
+        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS_NO_BUFFER)
         await rig.replay(start, utc(5, 12, 30), outside=False)
         stops = [hm(t) for t, *_ in rig.stops()]
         assert stops[0].startswith("19:01") and stops[1].startswith("03:01")
-        assert sum("the efficient point" in line for line in lines(rig)) == 3
+        # 18:45 and 02:45.  2.28.0 had a third: the 06:30:51 buffer attempt,
+        # which S2 ended at 06:35:59; a buffer run reads no S2 since 2.28.1.
+        assert sum("the efficient point" in line for line in lines(rig)) == 2
 
     @aio
     async def test_the_cut_out_stop_mode_stops_at_the_first_cut_out(self, monkeypatch):
@@ -286,14 +297,25 @@ class TestScheduledRuns:
         assert rig.manager._room_stopped_ts is not None
 
     @aio
-    async def test_the_buffer_attempt_that_finds_no_relight_hands_back(self, monkeypatch):
+    async def test_a_buffer_attempt_minutes_after_a_reheat_hands_back(self, monkeypatch):
+        # 2.28.1: the room's cut-out 3 min after the early run's efficient
+        # stop starts a buffer attempt (2.28.0 waited 90 min and made one at
+        # 08:07:51 that found no relight).  The recording is open loop: the
+        # pipes after 06:38:47 are a boiler that got no hot water, so the
+        # judge's verdict on them says nothing; the test is that the attempt
+        # starts, ends by its rules and hands the zone back.
         start = utc(4, 18, 0)
         rig = await recorded_day(monkeypatch, start, outside=True)
         await rig.replay(start, utc(5, 8, 30))
-        assert any("Buffer attempt ended: no relight in 8 min" in line for line in lines(rig))
-        run = [t for t, *_ in rig.stops() if utc(5, 8, 0) < t < utc(5, 8, 30)]
-        assert len(run) == 1
+        starts = [t for t, *_ in rig.starts() if utc(5, 6, 36) < t < utc(5, 8, 30)]
+        assert [hm(t) for t in starts] == ["06:38:47"]
+        assert any("buffer attempt at a room's cut-out" in line for line in lines(rig))
+        assert any("Buffer attempt failed: cut-out 4 min after the relight" in line
+                   for line in lines(rig))
+        run = [t for t, *_ in rig.stops() if utc(5, 6, 38) < t < utc(5, 8, 30)]
+        assert [hm(t) for t in run] == ["06:44:35"]
         assert rig.manager.controller.run is None
+        assert rig.own_on is False
 
     @aio
     async def test_the_buffer_option_off_starts_no_buffer_attempt(self, monkeypatch):
@@ -521,7 +543,7 @@ class TestCommandFailures:
     @aio
     async def test_a_failed_hand_back_is_retried(self, monkeypatch):
         start = utc(4, 17, 0)
-        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS)
+        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS_NO_BUFFER)
         await rig.replay(start, utc(4, 18, 59), outside=False)
         rig.hass.call_error = hw_entity.HomeAssistantError("no answer")
         rig.hass.call_failures_left = 1
@@ -682,7 +704,7 @@ class TestRestart:
     @aio
     async def test_a_restart_mid_run_takes_the_run_back_and_ends_it(self, monkeypatch):
         start = utc(4, 17, 0)
-        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS)
+        rig = await recorded_day(monkeypatch, start, OLD_WINDOWS_NO_BUFFER)
         await rig.replay(start, utc(4, 18, 52), outside=False)
         before = rig.manager.controller.run
         assert before is not None and before.kind == "anchor"
@@ -1153,8 +1175,8 @@ class TestWatchdogAndLoop:
 class TestAttributes:
     EXPECTED = {
         "phase", "phase_reason", "run_kind", "run_started", "run_first_burn_min",
-        "run_first_burn_started_at", "run_full_cycle", "fill_gauge_pct", "store_estimate_c", "last_reheat_at", "last_reheat_kind",
-        "last_reheat_first_burn_min", "last_reheat_stored_kwh", "last_reheat_stored_kwh_low",
+        "run_first_burn_started_at", "run_full_cycle", "fill_gauge_pct", "store_estimate_c", "store_estimate_is_minimum",
+        "last_reheat_at", "last_reheat_kind", "last_reheat_first_burn_min", "last_reheat_stored_kwh", "last_reheat_stored_kwh_low",
         "last_reheat_stop_reason", "last_reheat_gas_kwh", "next_run_at", "next_run_early_from",
         "last_full_cycle_at", "next_full_cycle_at", "full_cycle_pending",
         "satisfied_runs_today", "last_satisfied_at", "buffer_attempts_today", "buffer_lockout_until", "last_tado_command",

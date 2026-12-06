@@ -102,6 +102,17 @@
       "preheat_recovery": {
         "default": "mdi:chart-timeline-variant"
       },
+      "comfort": {
+        "default": "mdi:home-thermometer",
+        "state": {
+          "on_target": "mdi:thermometer-check",
+          "warming_up": "mdi:thermometer-chevron-up",
+          "too_cold": "mdi:snowflake-thermometer",
+          "too_warm": "mdi:sun-thermometer",
+          "cooling_down": "mdi:thermometer-chevron-down",
+          "not_heating": "mdi:thermometer-off"
+        }
+      },
       "state": {
         "default": "mdi:water-boiler"
       },

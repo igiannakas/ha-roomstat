@@ -44,6 +44,7 @@ from .autotune import (
     Tuning,
 )
 from .climate_activity import ActivityMixin, local_day_hhmm
+from .climate_comfort import ComfortStateMixin
 from .climate_controllers import (
     STARTUP_ARM_OPEN,
     STARTUP_RESTORE,
@@ -169,10 +170,11 @@ class _AutomationExtraData(ExtraStoredData):
     change reloads the room; it still settles before it adds heat),
     preheat's state under ``preheat`` (a heading-home start, an Away held
     cold, the learned 30-minute recovery, the decision last logged), the
-    valve look-ahead's learning under ``lookahead``, and the hold's integral
+    valve look-ahead's learning under ``lookahead``, the hold's integral
     under ``integral`` (2.25.3: a restart or reload no longer starts it from
-    0).  Any other key an older version saved is ignored when the data is
-    read back.
+    0), and the comfort state's memory under ``comfort`` (2.28.1: whether
+    the room has arrived since its target last moved).  Any other key an
+    older version saved is ignored when the data is read back.
     """
 
     def __init__(
@@ -187,6 +189,7 @@ class _AutomationExtraData(ExtraStoredData):
         preheat: dict[str, Any] | None = None,
         lookahead: dict[str, Any] | None = None,
         integral: dict[str, Any] | None = None,
+        comfort: dict[str, Any] | None = None,
     ) -> None:
         self._state = state
         self._autotune = autotune
@@ -198,6 +201,7 @@ class _AutomationExtraData(ExtraStoredData):
         self._preheat = preheat
         self._lookahead = lookahead
         self._integral = integral
+        self._comfort = comfort
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-safe dict for the restore-state store."""
@@ -220,6 +224,8 @@ class _AutomationExtraData(ExtraStoredData):
             data["lookahead"] = self._lookahead
         if self._integral is not None:
             data["integral"] = self._integral
+        if self._comfort is not None:
+            data["comfort"] = self._comfort
         return data
 
 
@@ -241,6 +247,7 @@ async def async_setup_entry(
 
 class RoomstatClimate(
     ActivityMixin,
+    ComfortStateMixin,
     PreheatMixin,
     LookaheadMixin,
     RegulationMixin,
@@ -333,6 +340,8 @@ class RoomstatClimate(
         self._activity_setup()
         # Preheat on the way home (climate_preheat.py, shadow only).
         self._preheat_setup()
+        # The comfort state (climate_comfort.py, sensor.<room>_comfort).
+        self._comfort_state_setup()
         # Set if the tuner ever raises: it is then ignored until restart.
         self._autotune_failed = False
         self._apply_active_tuning()
@@ -657,6 +666,9 @@ class RoomstatClimate(
                 self._preheat_restore(extra_dict.get("preheat"), now)
                 # The valve look-ahead learned on this room's TRV.
                 self._lookahead_restore(extra_dict.get("lookahead"), now)
+                # The comfort state's memory: whether the room has arrived
+                # since its target last moved (none: heating resumed).
+                self._comfort_state_restore(extra_dict.get("comfort"), now)
                 # The hold's integral, if saved within the hour on this TRV
                 # (restore_integral): a restart is a gap between cycles.
                 integral = restore_integral(
@@ -690,6 +702,8 @@ class RoomstatClimate(
         for note in tuner_notes:
             self._log(_LOGGER).info("auto-tune: %s", note)
         self._lookahead_check_setup()
+        # The Comfort sensor shows the state taken back until the first cycle.
+        self._comfort_state_write()
 
         # Carry on a heat burst (or stop) the TRV is still holding.  What
         # the TRV holds is the last command it took (or one still on its
@@ -1094,6 +1108,7 @@ class RoomstatClimate(
                 self._config_entry.data.get(CONF_SOURCE_ENTITY_ID),
                 self._reg_state.integral_held_s,
             ),
+            self._comfort_state_save(),
         )
 
     def _automation_snapshot(self) -> PersistedAutomationState:

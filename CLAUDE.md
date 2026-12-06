@@ -188,7 +188,9 @@ it into the HA modules.
   an enum), the activity log (`RoomstatActivitySensor`), preheat's
   decision (`preheat`, an enum), preheat's 30-minute recovery
   (`preheat_recovery`) and the valve look-ahead in use (`valve_lookahead`,
-  only while its option is on).
+  only while its option is on), and the comfort state (`comfort`,
+  `RoomstatComfortSensor`, 2.28.1; `comfort.py` the rule, HA-free,
+  `climate_comfort.py` the entity's side, see "Comfort state").
   `button.py`: resume schedule, reset auto-tune.
   `binary_sensor.py`: sensor degraded, out of band.
 - `config_flow.py`: setup and the options flow (sections). The Ki field
@@ -2409,6 +2411,232 @@ Read this before changing `autotune.py` or `AutotuneConfig`.
   simulates room + radiator + Tado TRV (with its own PI) + proxy in closed
   loop. Check control or auto-tune changes against it.
 
+## Comfort state (2.28.1)
+
+Read this before changing `comfort.py`, `climate_comfort.py`,
+`ComfortConfig` or `RoomstatComfortSensor`.
+
+- **The owner's request (6 Dec 2026, 08:15):** "Don't count as too warm if
+  we are above the schedule temp due to a schedule change? Same for an
+  overrun following a boost?" The Heating insights dashboard counted each
+  room's time too cold, too warm and warming up today with four template
+  helpers outside Roomstat, which see the room and its target but not why
+  the target moved. At 08:00 the schedule lowered three rooms' targets (the
+  master bedroom Night 20.5 → Day 18.5 with the room at 20.9) and they
+  counted as too warm from that minute. The helpers also said "warming up"
+  only in the regulator's heat and coast modes, so a recovery the hold ran
+  after a 0.5 °C schedule step counted as too cold. Roomstat knows when and
+  why a target moved, so it says it: one enum sensor per room,
+  `sensor.<room>_comfort` ("Comfort", unique ID `<entry_id>_comfort`),
+  states `on_target`, `warming_up`, `too_cold`, `too_warm`, `cooling_down`,
+  `not_heating` (`comfort.STATES`; the dashboard is pointed at these
+  strings). On 6 Dec the master bedroom had been on Night overnight, so at
+  20.9 it read `too_warm` before 08:00 (truly: 0.4 over the target it had
+  reached) and `cooling_down` from 08:00 (`tests/test_comfort_entity.py`,
+  `test_the_6_dec_case`).
+- **The rule** (`ComfortTracker.update`, HA-free): a band of `band_c`
+  (0.3 °C, `ComfortConfig`) either side of the target the room is
+  regulated to (the effective setpoint: away mode's and preheat's
+  included, a Boost's own temperature while it runs). Two flags remember
+  whether the room has arrived since the target last moved:
+  `pending_down` is set when the target falls by the band or more (a
+  schedule step down, a Boost ending, a lower preset or temperature by
+  hand, away mode starting, preheat's target dropping, a preset
+  temperature lowered in place) and `pending_up` when it rises by the band
+  or more; both when heating resumes. Each clears on any evaluation that
+  finds the room not over (not under) the band; `pending_up` also runs out
+  after `warming_max_s` (below).
+
+  | room | memory | state |
+  |---|---|---|
+  | over the band | `pending_down` | `cooling_down` (fine: nobody heated it there) |
+  | over the band | not, away mode in charge | `cooling_down` (nobody there; below) |
+  | over the band | not | `too_warm` (it arrived, then went over) |
+  | inside | (both clear; the reference moves here) | `on_target` |
+  | under the band | `pending_up`, the warm-up under 3 h | `warming_up` (fine) |
+  | under the band | not, or the warm-up past 3 h | `too_cold` (a sag after arriving, or never got there) |
+  | not heated, or the room sensor lost | (memory forgotten) | `not_heating` |
+  | no reading yet (sensor not lost), or a held reading | (unchanged) | as it was |
+
+  A fall leaves `pending_up` alone and a rise `pending_down`: a room too
+  cold stays too cold when its target is lowered but still above it (and
+  too warm when raised but still under it); one warming up stays warming
+  up when its target is lowered short of it; a fall of the band on a room
+  already too warm makes it cooling down; a target moved so the room is
+  inside the new band is on target, arrived. Clearing on "not over", not
+  on "inside", means a room that passes the whole band between two cycles
+  has arrived (beyond the band on the side the target moved from).
+- **Small moves reclassify nothing** (review m3 / M1b, 6 Dec 2026): a move
+  counts once it reaches the band (0.3 °C) from the **reference**
+  (`ref_c`): the target at which the room was last inside the band, or the
+  last move that counted (heating resumed sets it too); **or** when one
+  step from the previous evaluation's target (`target_c`, already in the
+  save) is the band or more (delta review d1: arrived at 20.5, the sun to
+  21.2, `too_warm`; a nudge to 20.75, then the schedule's real step to
+  20.25, only 0.25 from the reference, was not counted and stayed
+  `too_warm`; now `cooling_down`, and the mirror on the cold side
+  `warming_up` with a new warm-up). The reference always stays within the
+  band of the previous target, so the two rules never point opposite
+  ways; a counted move, by either, sets the reference to the new target.
+  There is no previous target after `not_heating` (heating resumed
+  instead), and a save from before either rule loads (its target is the
+  previous one, its reference the target when it has none). So a 0.1 nudge of
+  a preset temperature, a schedule step of 0.2 or preheat's tenths never
+  turn `too_cold` into `warming_up` (nor restart the warm-up's clock) or
+  `too_warm` into `cooling_down`. **Accumulation:** several small moves
+  count once together they reach the band from the reference, and then
+  the reference moves to that target: a room that arrived at 20.0 and sags
+  is too cold at 20.0, 20.1 and 20.2 and warming up (a new warm-up) from
+  20.3; after that, moves are judged from 20.3. Small moves back and forth
+  never add up (each step under the band, and measured from the reference,
+  not summed step to step), and a room that keeps up with nudges moves the
+  reference with it (arrived at each). A small move keeps the hysteresis; a
+  move that counts, by either rule, judges the new band plainly; a counted
+  rise starts a new warm-up, a counted fall does not touch its clock. Every
+  single step of the band or more (a schedule step, a Boost, Away, coming
+  home, preheat's nearby or close level from Away) counts, whatever small
+  nudges came before it.
+- **A warm-up runs out after 3 h** (`ComfortConfig.warming_max_s`, 10800
+  s; review M1, 6 Dec 2026: until then `warming_up` never ended, so a room
+  stuck 0.4 under its target read as fine all day, and the earlier claim
+  here that the out-of-band sensor covered it was wrong: its cold alarm
+  needs 0.5 °C under for 2 h and starts again at every setpoint rise, so a
+  room 0.3–0.5 under never alarms). Counted from the rise of the band or
+  the resumed heating that started the warm-up (`warm_elapsed_s`), over the
+  evaluations' own times: a cycle that is not judged (no reading yet, a
+  held reading) still counts when the next one is; the time Home Assistant
+  was down counts (the save's last evaluation to the first after the
+  restart); a clock that went back adds nothing for that step and takes
+  nothing (`max(0, now − ts)`), so it cannot extend a warm-up; one step
+  forward counts at most `keep_s` (1 h; delta review n-b: a wall clock
+  that jumped 4 h ended a warm-up at once). The cap costs nothing real: a
+  cycle runs every minute, and a restart's down time is one step that is
+  never longer than 1 h either, since an older save is not taken back
+  (the start is then heating resumed, a fresh warm-up), so time Home
+  Assistant was down still counts in full. Past it the
+  room reads `too_cold` (`warming_expired`, diagnostics) until it arrives
+  or the target next rises by the band from the reference; a lower target
+  it still misses stays too cold. A small rise does not restart the clock.
+  **Why 3 h, fixed, not learned:** the longest heat-ups this file records
+  are the living room's 06:00 runs: on 24 and 25 Oct 2026 it was still
+  0.4 °C short at 51–53 min and then crawled, late against the 81–84 min
+  preheat allowed it ("Preheat on the way home"), and on 5 Dec 2026 it
+  took 133 min (the hot water section's baseline heat-up); preheat's own
+  longest start is 240 min
+  (`cap_s`), the most the house ever heats ahead. 3 h leaves the slowest
+  recorded heat-up 47 min of margin and still names a room that has not
+  got there by mid-morning as too cold. The auto-tuner's heating rate and
+  dead time could size it per room, but they are learned only with
+  auto-tune on, from full-power heat-ups, and a room that never arrives is
+  exactly the one whose model is least trustworthy.
+- **Hysteresis** (`hysteresis_c`, 0.05): a room over (under) the band
+  leaves that side only at 0.25 inside, whatever the side's state (so
+  `warming_up` → `on_target` at 0.25 under, and a room then hovering at
+  0.30/0.31 under does not flap to `too_cold`); a move that counts judges
+  the new band plainly, a small one keeps it. Differences are rounded to a
+  thousandth: 20.8 against 20.5 is on the line, not 0.3000000000000007 over.
+- **Away mode in charge reads `cooling_down` over the band, never
+  `too_warm`** (review n2, the owner's decision via the coordinator, 6 Dec
+  2026): while `_presence_ctrl.is_active` (nobody home and not a change by
+  hand: the test the auto-tuner and preheat use for "away mode in charge"),
+  nobody is there to be too warm, and the sun on an empty house is not the
+  heating's failure. The memory is not touched; the cold side is unchanged
+  (a room sagging under Away is too cold); a change by hand while out is
+  not away mode (counted as ever); coming home is a target move like any
+  other (Away 16 → 20.5: warming up; a move smaller than the band: judged
+  as is). Tested with preheat off, shadow and on.
+- **Not heating** (`climate_comfort._comfort_state_read_inputs`, the
+  reason kept for diagnostics only): summer mode, Roomstat switched off, a
+  window holding the room (`_window_open()`: the sensor on, its open delay,
+  the window's frost protection, its close delay and re-warm wait; **not**
+  while a change by hand overrides the open window, `overridden`: the room
+  is regulated then, and counted), a frost-level target
+  (`regulation.frost_level`, the integral's own test: at most
+  `min_target_c` + 2.0, Frost protection; a Night of 7.5 is a target), or
+  the room sensor counted as lost (`COMFORT_LOST`, after the sensor grace).
+  Leaving it is **heating resumed**: both flags set, the reference the
+  target, a new warm-up, so a room over the band reads `cooling_down`,
+  under it `warming_up` (a room aired to 18.4 after a window: warming up,
+  not too cold, for at most 3 h). A start with nothing saved is the same.
+- **When and on what** (`_comfort_state_cycle`, called in
+  `_async_regulation_cycle`'s `finally`): once per regulation cycle, every
+  path (regulated, off, summer, no data, the room sensor lost, waiting, an
+  error), never per sensor report; a change by hand, a preset temperature
+  changed in place and preheat's retarget all run a cycle.
+  - **The target, heated or not, and away** are what the cycle decided
+    with: a cycle that regulated keeps them at its step 3, beside
+    `decided_as` (`_comfort_state_note_inputs`, `ComfortInputs`; it never
+    raises, and a failure leaves them to be read at the end). A change by
+    hand that lands while the cycle awaits its send (service calls do not
+    take the regulation lock) is judged at the next cycle, as the regulator
+    judges it (review m2). A cycle that never reached step 3 (off, summer,
+    no data, waiting, the sensor lost, an error) reads them at its end:
+    nothing was regulated on, so the target now is the one.
+  - **The reading** is the one the cycle regulated on (`_comfort_room_c`):
+    the last valid one while a short gap is bridged (no change of state for
+    the grace's minutes of silence). A cycle with **no reading while the
+    room sensor does not count as lost** (the waiting path; the first
+    cycles after a restart, before the sensor has reported; a no-data
+    cycle without one) is not judged (`COMFORT_NOT_JUDGED`): state and
+    memory stay as they were, so a `too_cold` taken back across a restart
+    stays `too_cold` (review m1; until then the first cycle after a
+    restart without a reading wiped it to `not_heating`, then
+    `warming_up`). A cycle without a valve reading still judges the room.
+    **A reading the fast-fall rule held** (`RegulationResult.room_held`)
+    is not judged either: the regulator keeps its previous reading
+    through an Off (`switched_off` does not touch
+    `RegulationState.last_room_c`), so the first cycle back after a long
+    Off would judge an 18.0 room on the 20.5 of hours before. A fall that
+    goes on counts a cycle later; a one-sample glitch never. Only a sensor
+    that counts as lost reads `not_heating` (reason `room sensor lost`),
+    and its return is heating resumed (`warming_up` for at most 3 h, then
+    `too_cold`: a sag through a lost sensor is hidden for at most the
+    warm-up's limit).
+- **What counts as fine** for the dashboard: `on_target`, `warming_up`,
+  `cooling_down`; `not_heating` is neither. Only `too_cold` and `too_warm`
+  are the room's failures.
+- **Persistence:** the memory (`ComfortTracker.to_dict`: state, target,
+  reference, the two flags, the warm-up's time and whether it ran out, the
+  time of the last evaluation) rides along in the restore-state extra data
+  (`comfort`), taken back when the last evaluation is at most `keep_s`
+  (1 h, = `INTEGRAL_KEEP_S`, a test keeps them equal) old (a time in the
+  future counts as now); older, malformed or absent (a save from before
+  2.28.1): the first cycle is heating resumed, so over the band reads
+  `cooling_down`, under it `warming_up` until the room arrives or 3 h
+  pass. The sensor shows the state taken back at once
+  (`_comfort_state_write` at the end of `async_added_to_hass`), unknown
+  when there is none.
+- **Recorder:** the sensor has no attributes at all, and the entity writes
+  it only when its state or availability changes (`_comfort_written`); the
+  coordinator's own refreshes rewrite the same state, which records no row.
+  A simulated day on the Tado-like plant (`tests/tado_plant.py`: Night
+  18.5, Comfort 20.5 06:00–22:00, Night) is four states: `on_target`,
+  `warming_up` (the first 62 min of Comfort), `on_target`, `cooling_down`
+  (`TestTheSensor`: at most 8 states, no write without a change). Options listed
+  for the enum device class; an icon per state (`icons.json`).
+- **Never stops the regulation:** anything `_comfort_state_cycle` raises is
+  caught; a failure of the rule is logged once per distinct error with its
+  traceback through the room's logger (so also an activity line), the
+  memory is forgotten and the sensor is unavailable until a cycle
+  evaluates again (then afresh, as heating resumed); a failure of the write
+  itself is logged at debug and not retried by the entity (Home
+  Assistant's own coordinator refreshes write the live value again). The
+  cycle's own commands are untouched (the review compared every command,
+  state write and decision of a 15.5-h day with and without the change:
+  identical).
+- **Diagnostics:** `comfort` (`comfort_state_diagnostics`): the state,
+  available, why not heating, the memory, the band, hysteresis and
+  warm-up limit, the last failure.
+- **Not covered, deliberately:** a target that moves and comes back
+  between two cycles is not seen; a room passing the whole band in one
+  cycle is taken as arrived; a target that rises by the band again and
+  again (preheat's nearby level returning after a drop of the band to
+  Away, each a real request for heat) starts a new 3-h warm-up each time;
+  nothing is judged by how long a room has been cooling down after a
+  setback (it does no harm); the out-of-band sensor (`min_since`, 0.5 °C,
+  30 min / 2 h) is unchanged and separate. Nothing here sends a command,
+  and nothing in the regulation reads it.
+
 ## Removed
 
 - **Dosed top-ups (2.15.0–2.23.2) were removed in 2.24.0** (owner, 9 Nov
@@ -2539,7 +2767,8 @@ below come from the pipe recordings of 4-5 Dec 2026
 - **Reheats.** Anchors 07:00, 14:00 and 21:00. A run may start up to 60 min
   early, on a room's cut-out or a room burn already firing;
   a late anchor still starts when at most 30 min late; an anchor is skipped
-  when a reheat ended within 90 min before it (also the minimum gap).
+  when a reheat ended within 90 min before it (also the minimum gap of the
+  anchor, early, join and timed runs; a buffer run has none since 2.28.1).
   Rejected (design section 3, `decisions.md`): a **daily full cycle** (the
   owner decided weekly; hygiene needs no daily soak, as the store is already
   53-55 °C at the first cut-out), a **Tado backstop** block (owner: none;
@@ -2566,22 +2795,198 @@ below come from the pipe recordings of 4-5 Dec 2026
   the zone does not show it; otherwise the judges just wait 10 min more),
   then handed back and booked as satisfied, the boiler's fault or the
   commands' (see "A run with no flame"). A run is a Tado timer of 75 min (a full cycle 7200 s), so
-  a failure on our side ends it.
+  a failure on our side ends it. A buffer run reads neither S1 nor S2 and
+  ends when no room calls (see "Buffer runs").
 - **The weekly full cycle** (default Sunday, the 07:00 run: `full_cycle_weekday`
   6, `full_cycle_anchor`; every 7 days, `full_cycle_interval_days`): the
   run carries on through the cycling and completes at the cut-out of a burn
   after a hot-water-only pause of at least 300 s, or 3600 s after the first
   cut-out. A cycle that does not complete stays pending and takes the next
-  run; it is overdue at the interval + 2 days (a warning and a repair).
+  run of any kind but a buffer run (2.28.1, see "Buffer runs"); it is overdue at the interval + 2 days (a warning and a repair).
   The cylinder reaches 59-60 °C: the card and the water heater name it so
-  that the baby's bath is tested by hand that day (owner).
+  that the baby's bath is tested by hand that day (owner). A buffer run
+  can bring it there on any day: the water heater's
+  `store_estimate_is_minimum` and a line say so (see "Buffer runs").
 - **Buffer runs** (`hw_buffer_lockout_min`, 30 min, the owner's choice): a
   room heat-up with a likely cut-out (the flow near its peak, the room
   boiler call alone) starts hot water to give the burner more to do. Judged
   successful at 6 min, or when the return falls 4 °C at 3 min; no relight in 8
-  min; one attempt per heat-up episode; after an attempt a 30-min lockout
-  whatever the verdict. Each attempt and each room heat-up gets an **overlay
-  verdict** in the statistics.
+  min; one attempt per heat-up episode; a 30-min lockout after an attempt
+  that failed (the code since 2.28.0; this file said "whatever the verdict",
+  which it never did) and, since 2.28.1, after a buffer run a cut-out ended.
+  Each attempt and each room heat-up gets an **overlay verdict** in the
+  statistics.
+  **However recently a reheat ended** (2.28.1; owner, 6 Dec 2026 08:10,
+  told that every extra run takes the cylinder above the ~53 °C a run
+  leaves, up to the 59-60 °C of a full cycle, its thermostat at 60-65 °C:
+  "That's fine, no? [...] Let it start again if the room ends up
+  cycling"). Until 2.28.0 an attempt needed `min_gap_s` (90 min) since the
+  last run that was not a failed attempt (`_last_non_buffer_fail_ts`, gone;
+  a 2.28.0 save's key is ignored). The first live morning, 6 Dec 2026: the
+  living room heated 19.0 → 20.8 °C from 06:00, the boiler lit 06:01 and cut
+  out at 06:26:58 (flow 68.8); the 07:00 anchor started early at 06:27:59,
+  flame 06:29:57, the flow at 65.0 from 06:41 to 06:56 with the return 55 →
+  58.4, and ended at the efficient point at 06:57:26 (first burn 27.5 min,
+  store estimate 53 °C); then, with no hot water, the flow climbed 65 → 69.7
+  and the boiler cut out at 07:04:35, relit 07:07, cut out at 07:10:03,
+  relit 07:12:52, and the room's valve shut at 07:13:05: no attempt, the
+  reheat 7 and 13 min old. The gap guarded the cylinder against more heat
+  right after a reheat, and kept a reheat's successor from a flicker run
+  (below); the ping-pong it also prevented is now bounded by the episode
+  rule, the lockout (after a failure or a cut-out only: a run the room's
+  call ended sets none) and the spacing (below).
+  **What starts one now** (`_buffer_trigger`): buffer runs on, the pipes
+  fresh and not in the timed mode, no run of ours on and no `auto` waiting,
+  the zone showing no heat, not off in the Tado app, not reduced away mode;
+  a `likely_cut_out` with a watched zone calling and no room gone from heat
+  to coast or stop in the last 3 min (`buffer_room_stop_guard_s`); no
+  lockout; at least `buffer_min_spacing_s` (600 s) since the last buffer
+  run ended, whatever its ending (`_last_buffer_end_ts`, saved; review 7
+  NOTE 7: insurance against an episode-rate ping-pong, where a run the
+  room's call ended sets no lockout); a room's heat-up counter moved since
+  the last attempt. Kept: the
+  episode rule (with the run lasting the episode, one attempt is what the
+  owner asked for; a run a cut-out ended leaves a cylinder that takes no
+  more), the lockout, the guard, the rest. **A buffer run is never the
+  weekly full cycle** (`_start`; 2.28.0 made it the cycle when one was
+  pending or overdue): it ends with the room's call, which a cycle to 59-60
+  °C must not; the pending cycle takes the next run of another kind. A
+  2.28.0 save with such a run in progress loads it as a buffer run (its
+  7200-s Tado timer as sent; the cycle stays pending).
+  **How it stops** (`RunJudge.room_buffer`, from the kind, nothing saved):
+  until 2.28.0 a buffer attempt that helped "carried on as an everyday run"
+  and S2 ended it; right after a reheat the cylinder is at the efficient
+  point within minutes (5 Dec replayed with the old windows as anchors:
+  the 06:30:51 attempt, 3.5 h after the 02:45 reheat, ended at S2 at
+  06:35:59), so the room cycled again and the episode rule
+  blocked a second try. Now S1 and S2 are not read for it, and it ends at
+  the first of: the buffer judge's failure (a cut-out within 6 min of the
+  relight: `buffer_failed`, lockout) or no relight (`buffer_no_relight`);
+  **no watched zone calling for `buffer_room_end_hold_s`** (240 s;
+  `ROOM_CALL_ENDED`, `room_call_ended`, the line `Hot water run ends: no
+  room has called for heat for 4 min`: its job is done; before the relight
+  booked as `no_relight`, after it as `success`; while the hold runs the
+  phase reason reads `buffer run: no room calls; ends at 07:17 unless one
+  calls again`); a cut-out (S3, `cut_out`: the cylinder takes no more, the
+  lockout, the line `Buffer run: a cut-out with hot water on, the cylinder
+  takes no more; no buffer attempt for 30 min`); the call ending (S4); the
+  cap (75 min). A cut-out and the room's end in one step is the cut-out.
+  Any watched zone calling (another room, or the extra zone) carries it on.
+  Anchor, early, join, timed, arrival, button and full-cycle runs stop as
+  before.
+  **The hold and the zones not known** (review 7 MAJOR 1). Until this
+  round one reading ended the run: the Tado sensors are
+  `CoordinatorEntity` sensors, so a single failed refresh marks every zone
+  unavailable until the next, `_float` read that as 0, and the run ended
+  within seconds (the reviewer's rig: unavailable at 06:40, the `auto` at
+  06:40:00, no new attempt in the episode); a valve pulsing in hold can
+  also read 0 for one poll. Now (a) the manager reads each zone as calling,
+  not calling (a real 0, or an extra zone on its no-heating circuit) or
+  not known (its heating sensor, or the extra zone's circuit select,
+  unavailable, unknown or missing: `_zone_reads`), and a zone not read
+  keeps its last reading for `zone_unknown_keep_s` (600 s), **both ways**
+  (`_zone_states`, `_zone_known`, not saved: after a restart a zone not
+  read has no last reading): kept calling is in `zones_calling`, kept not
+  calling is known not calling; only a zone with no reading in the keep
+  time is in `zones_unknown`, one that may call. Both ways since the delta
+  review (D-MAJOR 2): with "every zone not read now" in `zones_unknown`,
+  the fifth review's outage (the 07:00 write lands, its zone read raises,
+  and one Tado coordinator marks the zone and the rooms' heating sensors
+  unavailable together) left the 07:01 flame no proof, so the reheat was
+  lost, `hw_no_flame` came on a healthy boiler, and at 90 min a second
+  switch-on went onto a full cylinder (`TestTheOutageWithTheRooms`: now
+  one switch-on, the reheat booked at 07:27, no warning, at 60 and 90
+  min). The readers, and a zone with no reading for longer than the keep
+  (every sensor unavailable for good), each bounded:
+
+  | Reader | Reads | Kept (≤ 600 s) | No reading in the keep |
+  |---|---|---|---|
+  | buffer run's end | `zones_calling` | as last read | not calling: the run ends after the hold (≤ 600 + 240 s + a step after the last reading) |
+  | buffer and early attempts, a join | `zones_calling` | as last read (a stale "calling" can start one at another caller's cut-out) | not calling: nothing starts |
+  | flame proof of a switch-on (`_confirm`) | `zones_calling`, `zones_unknown` | as last read | may call: no proof by flame; the zone's own state confirms (an anchor confirms when Tado is back; a write that had filled the cylinder then ends as `no_flame`, an alarm, never silence) |
+  | full cycle's pause (judge `zone_unknown`) | both | as last read | may call: the cycle completes at its 60-min cap |
+  | boiler status, statistics' load split | `zones_calling` | as last read (up to 10 min of burner time booked to "room") | not calling |
+
+  The other direction of the keep (the second delta review's MINOR 3): a
+  kept "not calling" hides a zone that starts calling while its sensor is
+  unavailable, for up to `zone_unknown_keep_s` after its last reading.
+  Within that time a room's burn lit within `flame_confirm_s` of our
+  switch-on can confirm it by flame, so the run is judged and its first
+  cut-out (the room's) is booked as a reheat even if the write did not
+  land, and the full cycle's pause can count as hot water only and
+  complete the cycle early. It needs an outage and a room starting in it,
+  and lasts at most 600 s; 2.28.0 read an unavailable zone as 0 with no
+  time limit.
+
+  A heating sensor removed for good stays without a reading: no proof by
+  flame and the full cycle by its cap, as above; the entity-gone repairs
+  name it. A real 0 means what it meant. (b) The hold: 240 s outlasts one cloud poll's 0
+  (the owner's 3-min refresh, 30 s after each command; Home Assistant's
+  own interval is 5 min while a zone heats, so a 0 that stands a whole
+  5-min poll would still end the run). Its start
+  (`RunJudge.room_end_since`) is saved with the judge; a save without it
+  (2.28.0) starts the hold again at the first step after the restart. The
+  cost: hot water on for 4 min more after a room really stops (the
+  cylinder takes it, or S3 ends it at a cut-out). Through the manager
+  (`tests/test_hotwater_buffer_zones.py`, steady pipes after 06:40): the
+  sensor unavailable for 2 min, or one 3-min poll at 0: the run goes on;
+  unavailable for good: it ends 600 + 240 s after the last known reading;
+  the room at 0 for good: 240-300 s after (the next step past the hold).
+  **Bookkeeping:** `room_call_ended` is not a reheat (`_REHEATS`, no store
+  estimate): how full it left the cylinder depends on how full it was, so
+  `last_reheat`, the skip rule, the 90-minute gap of the other runs, the
+  arrival's age and the store estimate read the reheat before it; the next
+  anchor runs, and S1 stops it if the cylinder is full. A buffer run ended
+  by a cut-out, a failure or the cap is a reheat as before. A buffer run
+  claims no saving against the old schedule (not a window kind) and makes
+  one overlay event. **The store estimate is a lower bound after one**
+  (review 7 MINOR 3): the water heater's `store_estimate_is_minimum`
+  (`HotWaterController.store_estimate_is_minimum`, saved, a 2.28.0 save
+  reads false) is true from the end of any buffer run that saw a flame
+  (whatever its ending) until the next reheat of another kind that books
+  an estimate, and the run that turns it on (only that one: the delta
+  review saw it 3-6 times a day) writes the line `The cylinder may now be
+  hotter than the store estimate, up to its thermostat (60-65 °C): test
+  bath water by hand`; it changes only when a run ends (recorded). No
+  temperature is invented: the estimate itself is unchanged (a cut-out
+  books 54 °C).
+  **Evidence:** the morning's pipes (`tests/fixtures/pipes_2026_12_06_morning.json`,
+  every recorded value 05:55-07:30) replayed: the early run at 06:27:59
+  and its efficient stop seen at the 06:58:00 tick (the live 06:57:26 was
+  the manager's own 60-s phase); the 2.28.0 rule refuses the cut-outs seen
+  at 07:05:05 and 07:10:23 for the gap alone; 2.28.1 starts an attempt at
+  07:05:05. After it the recording is open loop (a boiler that got no hot
+  water), so its verdict there means nothing. Closed loop
+  (`tests/hotwater_house.py`: a room load below the burner's minimum, a
+  coil, round numbers, not fitted): the same morning gives the early run
+  06:24:50-06:51:10 (efficient), an attempt at the first cut-out after it,
+  07:03:10, the flame on from the 07:05 relight with S2's picture held, no
+  cut-out, and the end at 07:17:00, the hold after the room's call ends at
+  07:13:00 (the 2.28.0
+  rule: the room cuts out at 07:03 and 07:09 with no attempt); a cylinder
+  at its thermostat fails 5 min after the relight with the lockout; one at
+  56 °C carries the room 39 min, to its thermostat (62 °C), then the cut-out
+  ends it with the lockout, and the room's next heat-up gets an attempt.
+  **Ping-pong bounds** (the reviewer's closed-loop scenarios,
+  `review7/scen.py`, rerun): a room pulsing 10 on / 4 off with every call a
+  new episode, 24 commands in 3 h before, 8 now (the hold spans the
+  4-min gaps, so one run carries several calls until a cut-out, then the
+  lockout); 10 on / 6 off, 10 commands in 3 h (the spacing and the
+  episode rule: one attempt per run end + 10 min at most); two rooms
+  alternating, back-to-back heat-ups: 8 in 4 h (the lockout); one 0 poll
+  or a 2-min unavailability mid-run: 2 (one run to its cut-out).
+  **Downgrade:** 2.28.0 cannot read `room_call_ended`: a save taken
+  between such a stop's `auto` and its answer makes 2.28.0 start its
+  controller state fresh (review 7 MINOR 6; downgrades are not supported).
+  **Not verified:** live; how often the zones' heating % reads 0 or
+  unavailable during a real heat-up, and for how long; how hot the
+  cylinder gets in a long heat-up (the model's 62 °C is its thermostat;
+  the owner accepted 59-60 °C and more). Rejected: counting
+  `room_call_ended` as a reheat (the next anchor could be skipped on a
+  cylinder a short run barely warmed). (Until review 7 this file rejected
+  a hold "since a short hold changes nothing"; a hold longer than one poll
+  does absorb a single 0 poll, and that reason did not consider an
+  unavailable sensor at all.)
 - **Away, vacation, off.** Away mode: runs "all" (the schedule as at home,
   plus an arrival run when someone is due in 45 min or close and the last
   reheat is over 4 h old) or "reduced" (one run every 12 h). **Vacation**
@@ -2808,13 +3213,14 @@ below come from the pipe recordings of 4-5 Dec 2026
   thermostat (at or above about 60 °C: on 5 Dec the boiler was still called
   at a 59.6 °C store); ordinary runs stop at about 53-55 °C, the weekly full
   cycle reaches 59-60 °C, so a zone that shows the switch-on while the
-  boiler never fires can be a satisfied cylinder only right after a full
-  cycle (the owner's thermostat is set at 60-65 °C). A run that ends `NO_FLAME` (two `no_flame_s` windows: the zone
+  boiler never fires can be read as a satisfied cylinder only right after
+  a full cycle (the owner's thermostat is set at 60-65 °C). A run that ends `NO_FLAME` (two `no_flame_s` windows: the zone
   is on 20 min, then handed back; no second switch-on while it shows heat) is
   - **satisfied** when the zone confirmed it (`confirmed_by == "zone"`) and
     the last completed run (`last_run_result`, saved) was a **completed
-    weekly full cycle** (fifth review MINOR 3: `last_reheat` is the full
-    cycle, `last_full_cycle_ts`) that ended at most `satisfied_max_age_s`
+    weekly full cycle** (fifth review MINOR 3; since 2.28.1 the last
+    reheat that was not a buffer run, `_last_own_reheat_ts`, saved, is the
+    full cycle, `last_full_cycle_ts`) that ended at most `satisfied_max_age_s`
     (9 h: one anchor interval, 7 h, plus the early window and a late
     start's margin) ago. The cylinder's thermostat is set at 60-65 °C and an
     ordinary run stops at about 53-55 °C, so after an ordinary reheat the
@@ -2825,12 +3231,14 @@ below come from the pipe recordings of 4-5 Dec 2026
     (`last_reheat`, the skip rule, the 90-minute gap, the arrival's age and
     the store estimate are unchanged, so a "Now" pressed after it is not
     refused and the next anchor runs; no buffer lockout, which is for a
-    failed buffer attempt); `last_satisfied_ts` (saved) counts **once** as
+    failed buffer attempt and a buffer run a cut-out ended); `last_satisfied_ts` (saved) counts **once** as
     proof for the 12-hour check (`_no_reheat`: the later of it and the last
     reheat); counted in `satisfied_today` / `satisfied_total` (the water
     heater's `satisfied_runs_today`, `last_satisfied_at`, diagnostics) and in
     the statistics' runs (`outcome`). Never two in a row: the run after one
-    is judged on its own result.
+    is judged on its own result (a buffer run between them changes neither
+    `last_run_result` nor the last reheat of another kind, so it cannot
+    make the next one satisfied again).
   - **satisfied_again**: a run asked for by hand (`_BY_HAND`: Now, Full cycle
     now) right after a satisfied run, within the age: the same cylinder;
     neither a fault nor proof, and `last_run_result` is left as it was (the
@@ -2856,6 +3264,51 @@ below come from the pipe recordings of 4-5 Dec 2026
   case (dies at 14:30 after a real 14:00 reheat): 21:20, not 07:20 the next
   day. A save from the previous build reads `last_run_result` as a
   reheat when one is booked and no run has failed since, else none.
+  **A buffer run's flame is the room's** (2.28.1; review 7 MAJOR 2 and
+  its delta's D-BLOCKER 1, `TestASatisfiedCylinderAfterABufferRun`,
+  `TestADeadHotWaterValve`). A buffer run's reheat (`cut_out`,
+  `buffer_failed`, `cap`) is booked as in 2.28.0: it is `last_reheat`, so
+  the skip rule, the 90-minute gap of the other runs, the arrival's age,
+  the store estimate and the 12-hour check read it, and its flame resets
+  `consecutive_failed_runs`. It never sets `last_run_result` or
+  `_last_own_reheat_ts`, the memory "satisfied" is judged on, and it does
+  not clear a standing `no_flame` warning (the second delta review's
+  MINOR 2; 2.28.0 cleared it, so a
+  dead valve's repair went off at every buffer run): the warning, and so
+  the `hw_no_flame` repair, the problem sensor and the water heater's
+  `warnings`, which all read it through `warnings_at`, stays until a
+  reheat of another kind (a save keeps it). A cut-out on the room's own load shows nothing of the
+  cylinder when the hot water zone valve or the cylinder thermostat never
+  opened. Timelines: the full cycle at 07:50 and a buffer run from 07:57
+  of any ending: 14:20 satisfied (until review 7 a false `no_flame`: the
+  buffer run had replaced the cycle as the memory); a satisfied 14:20 and
+  a buffer failure at 15:0x: 21:20 `no_flame` (never two in a row). The
+  delta review's dead valve (rooms heating 06:00, 11:00, 17:00, every
+  buffer attempt failing on the room's burn): `no_flame` and its repair
+  at 14:20 and 21:20, as 2.28.0 (the fix round's rule read both as
+  satisfied, the cylinder cold with no warning ever), and the warning
+  stays up through the 17:10 buffer failure (2.28.0 cleared it at 17:08). A boiler that dies
+  at 10:00 after a 07:15 reheat and a 07:45 buffer cut-out: 14:20
+  `no_flame` and its repair, as without the buffer run; the 12-hour
+  notification 12 h after the buffer run's reheat (19:45, against 19:15
+  without it), as 2.28.0 counted a buffer reheat. Rejected: "satisfied"
+  after a buffer run a cut-out ended (the fix round; a dead valve then
+  hid for as long as rooms cycle). **The residual case, an alarm by
+  design:** after an ordinary reheat a long buffer run may really fill
+  the cylinder to its thermostat, and the next anchor then finds no flame
+  on a healthy system: `no_flame` and its repair as for any, and the line
+  adds (`_buffer_cut_out_ts`, saved, set by a buffer run ended by
+  `cut_out` or `buffer_failed`, cleared by a reheat of another kind) `; a
+  buffer run ended at a cut-out at 07:45, so the cylinder may simply be
+  full: if the taps run hot, nothing is wrong`, only while that cut-out
+  is at most `satisfied_max_age_s` (9 h) before the alarm (an older one
+  says nothing of the cylinder now; the second delta review saw the words
+  on an alarm 23.5 h later), naming the day when it is not today
+  (`yesterday 23:20`, `_day_hhmm`). The field is not cleared when the
+  words are shown: a second alarm within the 9 h may have the same cause,
+  and the age already retires them. Only the words change. A
+  2.28.0 save takes its last reheat as `_last_own_reheat_ts` unless that
+  is a buffer run's (then none until a reheat of another kind).
 - **Overlay sensor** (`_overlay_termination`): an unknown termination is
   MANUAL after `OVERLAY_UNKNOWN_GRACE_S` (180 s), so an outside heat is
   handed back (about 75 min); a warning once, and the `hw_overlay_sensor`
@@ -3077,7 +3530,12 @@ below come from the pipe recordings of 4-5 Dec 2026
   buffer's success time, the condensing share); the gas model is judged on
   three spans; a cooking hob on the meter spoils a reading; the Tado
   integration's timer command is the only way in and its API quota counts;
-  the full cycle's 59-60 °C is a scald risk (test the water). `strings.json`'s
+  the full cycle's 59-60 °C is a scald risk (test the water). A run that
+  starts at a room's load (early, join, buffer) is booked as a reheat from
+  the room's flame even if the hot water zone valve never opened (the
+  delta review's dead valve: the morning's early run "efficient" at 06:28),
+  which clears `no_flame` and counts for the 12-hour check: not changed in
+  2.28.1. `strings.json`'s
   `add_gas_meter_reading` `force` text says a reading going backwards is
   also let through; the code lets only a jump through (a backwards reading is
   still refused): the text is wrong, the code is as designed.
@@ -3147,7 +3605,25 @@ below come from the pipe recordings of 4-5 Dec 2026
   hand-back, Roomstat's Off, the buttons, a save; through the manager in the
   live shape at an anchor, on the owed path, mid-run, the buttons and with
   no overlay sensor), an overlay that is on is no proof, and an owed run's
-  texts. `tests/test_boiler_observer.py`: the evening of 5 Dec
+  texts. `tests/test_hotwater_buffer_after_reheat.py` (2.28.1): the morning
+  of 6 Dec replayed (`pipes_2026_12_06_morning.json`, through
+  `hotwater_replay.recording(fixture=…)`; the 2.28.0 rule put back in a
+  subclass for its refusals), the same morning, a full and a filling
+  cylinder in closed loop (`tests/hotwater_house.py`, not a test module),
+  each kept condition right after a reheat, the spacing, a buffer run's
+  stop rules and its hold (saved, a save without it), a restart in one,
+  the bookkeeping (the skip rule, the arrival, the statistics, the full
+  cycle), a satisfied cylinder only after the full cycle, buffer runs or
+  not (the reviewer's timeline, never two in a row, the residual alarm's
+  words, the dead boiler, a dead hot water valve in closed loop), the
+  store estimate as a minimum and its line once, and 2.28.0 saves. `tests/test_hotwater_buffer_zones.py`
+  (review 7): the zones' sensors through the real manager (unavailable
+  for a refresh, one 0 poll, unavailable for good, a room that really
+  stops, an extra zone's circuit not known, the readings kept both ways),
+  a zone not known for a flame's proof and the full cycle's pause, and the
+  fifth review's outage with the rooms' sensors unavailable too (60 and 90
+  min) and with them gone before it.
+  `tests/test_boiler_observer.py`: the evening of 5 Dec
   (`pipes_2026_12_05_evening.json`, `expected_burns` from the replay
   report's truth table), the pump slosh after a call (and a flame-out seen
   while the flame burns on, lit again at once), the cut-out range.
@@ -3306,6 +3782,9 @@ ruff check .
 - The hot water entry's tests (2.28.0) are listed under "Hot water and
   boiler statistics"; `tests/hotwater_harness.py`, `hotwater_replay.py`,
   `hotwater_rig.py` and `vol_stub.py` are their helpers, not test modules.
+- `tests/test_comfort.py` (2.28.1: the comfort state's rule, HA-free) and
+  `tests/test_comfort_entity.py` (through the entity and its sensor), see
+  "Comfort state".
 - `tests/test_preset_numbers.py` (2.21.0: the preset temperature numbers
   step and store tenths, as the thermostat does; a step of 0.5 refused a
   Comfort of 20.6 in the UI).
@@ -3322,7 +3801,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.0; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.1; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 
