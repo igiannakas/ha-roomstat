@@ -609,7 +609,12 @@ class RegulationMixin:
             return
 
         # 1b. From here on the cycle regulates and may send: whatever the TRV
-        # reports later is our own command, not a resume.
+        # reports later is our own command, not a resume.  A resume still
+        # pending on a valve that is not off (no command on its way, no
+        # setpoint shown: on its Tado schedule) left the mode a default, not
+        # what the valve did: the comfort day's top-up count does not take
+        # it as the previous mode (an off valve is shut, as its stop says).
+        resume_known = not (self._resume_pending and not trv.off)
         self._resume_pending = False
 
         # 2. Time delta, capped so a pause cannot add a large integral step.
@@ -658,7 +663,9 @@ class RegulationMixin:
         self._last_result = result
         self._lookahead_note_result(result)
         # The comfort state reads the reading regulated on; one the
-        # fast-fall rule held (a draught or a glitch) is not judged.
+        # fast-fall rule held (a draught or a glitch) is not judged.  Its
+        # day counts a top-up: hold after another mode (2.28.2).
+        self._comfort_state_note_decision(prev_mode, result.mode, resume_known)
         self._comfort_room_c = COMFORT_NOT_JUDGED if result.room_held else room_temp
 
         # 4b. The 30-minute recovery preheat uses (learned whatever its mode;

@@ -32,6 +32,23 @@ Comfort sensor's writes, persistence and diagnostics.
 - **Away**: away mode in charge (``_presence_ctrl.is_active``: nobody home,
   not a change by hand; the test the auto-tuner and preheat use): over the
   band reads ``cooling_down``, never ``too_warm``.
+- **The day's counters** (2.28.2, comfort_day.py): after the state, the
+  same evaluation counts the interval since the previous one to the state
+  that one left, and the top-up this cycle made, if any
+  (:meth:`_comfort_state_note_decision`: a regulated ``hold`` after another
+  mode; the first regulated decision after a start or a reload only when
+  its previous mode is known from the valve or a command on its way).
+  Four sensors show them (state class ``total``, ``last_reset`` the instant
+  the counters' cycle began, :meth:`comfort_day_last_reset`), each written
+  at most every ``DAY_WRITE_INTERVAL_S`` while its state is being counted
+  (at every change in the last ``DAY_WRITE_INTERVAL_S`` before local
+  midnight), at once when its state ends or a top-up comes, and at the
+  day's reset (a new ``last_reset`` starts a new cycle in Home Assistant's
+  statistics, from 0).  Between writes they show the value last written,
+  and a value of another day than the current one (ended, or ahead after a
+  clock set back) reads 0, so a coordinator refresh after midnight writes
+  the reset even with no cycle.  A failure is contained like the state's,
+  with its own flag.
 - **The sensor** is written only when its state or availability changes; it
   has no attributes.  A failure is logged once per distinct error with its
   traceback through the room's logger, the memory is forgotten and the
@@ -40,14 +57,18 @@ Comfort sensor's writes, persistence and diagnostics.
 """
 from __future__ import annotations
 
+import datetime
 import logging
+import time
 from typing import Any, NamedTuple
 
 from homeassistant.components.climate import HVACMode
+from homeassistant.util import dt as dt_util
 
 from .comfort import NOT_HEATING, ComfortTracker
+from .comfort_day import COUNTED, TOP_UPS, ComfortDay
 from .parameters import ComfortConfig
-from .regulation import frost_level
+from .regulation import MODE_HOLD, frost_level
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +79,14 @@ _UNSET: Any = object()
 COMFORT_NOT_JUDGED: Any = object()
 # The room sensor counts as lost: not heating.
 COMFORT_LOST: Any = object()
+
+# The day's sensors (comfort_day.py): their keys, in the order shown.
+DAY_KEYS: tuple[str, ...] = (*COUNTED, TOP_UPS)
+# While a state is being counted its sensor is written at most this often
+# (the hot water side's VOLATILE_REFRESH_S is the same 5 min).
+DAY_WRITE_INTERVAL_S = 300.0
+# Hours are shown to the thousandth (3.6 s); top-ups are whole.
+HOURS_PLACES = 3
 
 
 class ComfortInputs(NamedTuple):
@@ -81,6 +110,16 @@ class ComfortStateMixin:
         self._comfort_inputs: ComfortInputs | None = None
         # What the sensor last showed: (state, available).
         self._comfort_written: tuple[str | None, bool] | None = None
+        # The day's counters (2.28.2).
+        self._comfort_day = ComfortDay(dt_util.get_default_time_zone())
+        self._comfort_day_failure: str | None = None
+        # A regulated decision has been made since the start (the first one
+        # is never a top-up), and whether this cycle's was one.
+        self._comfort_decided = False
+        self._comfort_top_up = False
+        # Per day's sensor: what it shows, the counters' day, available, and
+        # when it was written: {key: (value, day, available, ts)}.
+        self._comfort_day_shown: dict[str, tuple[Any, Any, bool, float]] = {}
 
     # -- inputs ---------------------------------------------------------------
     def _comfort_state_read_inputs(self) -> ComfortInputs:
@@ -104,6 +143,28 @@ class ComfortStateMixin:
             self._comfort_inputs = self._comfort_state_read_inputs()
         except Exception:  # noqa: BLE001 - it must never stop the regulation
             self._comfort_inputs = None
+
+    def _comfort_state_note_decision(self, prev_mode: str | None, mode: str,
+                                     prev_known: bool = True) -> None:
+        """A regulated decision (called by the regulated path after the
+        regulator): a top-up is ``hold`` after another mode.  The first
+        regulated decision after a start or a reload counts only when its
+        previous mode is known (``prev_known``): taken back from a command
+        still on its way or the setpoint the valve shows (``resume_mode``),
+        or the valve read off on the first cycle (shut).  It is not known
+        while the resume is still pending on a valve that is not off (no
+        command on its way, and no setpoint shown at the start or on this
+        first cycle: on its Tado schedule): the mode then is a default, not
+        what the valve did.  Never raises."""
+        try:
+            self._comfort_top_up = (
+                mode == MODE_HOLD
+                and prev_mode != MODE_HOLD
+                and (self._comfort_decided or bool(prev_known))
+            )
+            self._comfort_decided = True
+        except Exception:  # noqa: BLE001 - it must never stop the regulation
+            self._comfort_top_up = False
 
     def _comfort_state_reading(self) -> Any:
         room = self._comfort_room_c
@@ -149,6 +210,119 @@ class ComfortStateMixin:
         except Exception:  # noqa: BLE001 - not even the log or the write may stop it
             _LOGGER.debug("%s: comfort state write failed", self._config_entry.title,
                           exc_info=True)
+        self._comfort_day_cycle(now)
+
+    # -- the day's counters (2.28.2) -------------------------------------------
+    def _comfort_day_cycle(self, now: float) -> None:
+        """Count this cycle into today's counters and write the day's
+        sensors that are due (it never raises)."""
+        top_up, self._comfort_top_up = self._comfort_top_up, False
+        try:
+            try:
+                self._comfort_day.tz = dt_util.get_default_time_zone()
+                self._comfort_day.update(now, self.comfort_state, top_up=top_up)
+                self._comfort_day_failure = None
+            except Exception as err:  # noqa: BLE001 - it must never stop the regulation
+                what = f"{type(err).__name__}: {err}"
+                if what != self._comfort_day_failure:
+                    self._comfort_day_failure = what
+                    self._log(_LOGGER).exception("the comfort day counters failed")
+            self._comfort_day_write(now)
+        except Exception:  # noqa: BLE001 - not even the log or the write may stop it
+            _LOGGER.debug("%s: comfort day write failed", self._config_entry.title,
+                          exc_info=True)
+
+    def _comfort_day_due(self, key: str, value: Any, day: Any, available: bool,
+                         now: float) -> bool:
+        """Whether ``key``'s sensor is to be written now (see the module
+        docstring)."""
+        shown = self._comfort_day_shown.get(key)
+        if shown is None:
+            return True
+        old_value, old_day, old_available, written_ts = shown
+        if (old_value, old_day, old_available) == (value, day, available):
+            return False
+        if old_available != available or old_day != day or not available:
+            return True
+        if value < old_value or not self._comfort_day.counting(key):
+            # A reset, its state just ended, or a top-up (top-ups are never
+            # "counting"): at once.
+            return True
+        if not 0.0 <= now - written_ts < DAY_WRITE_INTERVAL_S:
+            return True
+        return self._comfort_day.seconds_to_midnight(now) <= DAY_WRITE_INTERVAL_S
+
+    def _comfort_day_write(self, now: float) -> None:
+        """Write each day's sensor that is due."""
+        sensors = getattr(self.coordinator, "comfort_day_entities", None) or {}
+        available = self._comfort_day_failure is None
+        day = self._comfort_day.day
+        for key in DAY_KEYS:
+            sensor = sensors.get(key)
+            if sensor is None or getattr(sensor, "hass", None) is None:
+                continue
+            value = None
+            if available and day is not None:
+                value = self._comfort_day.value(key, now)
+                if key != TOP_UPS:
+                    value = round(value, HOURS_PLACES)
+            if value is None and available:
+                continue  # nothing counted yet
+            if not self._comfort_day_due(key, value, day, available, now):
+                continue
+            self._comfort_day_shown[key] = (value, day, available, now)
+            sensor.async_write_ha_state()
+
+    def comfort_day_value(self, key: str) -> Any:
+        """What ``key``'s sensor shows: the value last written, 0 once its
+        day has ended (None before anything was counted, or after a
+        failure)."""
+        shown = self._comfort_day_shown.get(key)
+        if shown is None:
+            return None
+        value, day, available, _ts = shown
+        if not available or value is None or day is None:
+            return None
+        if self._comfort_day.day_of(time.time()) != day:
+            return 0
+        return value
+
+    def comfort_day_last_reset(self, key: str) -> datetime.datetime | None:
+        """``key``'s sensor's ``last_reset`` (state class ``total``), None
+        while the sensor shows nothing: the instant the counters' cycle
+        began (``ComfortDay.reset_ts``, kept while the date stays the same,
+        a change of time zone included), or the current day's start while
+        the counters' day is another; never earlier than one given before, for
+        any of the four (``ComfortDay.floor_ts``, saved with the counters).
+
+        Never earlier: when the counters' day goes back (a clock set back
+        over midnight, a time zone further west), the 0 shown for it keeps
+        the later ``last_reset``, which Home Assistant's statistics take as
+        that cycle going down (sensor/recorder.py, 2026.11.0: within a
+        cycle the sum follows the state).  With the earlier day's own, the
+        0's row, timed before midnight in a period already compiled, is the
+        start state of the next period and continues the earlier day's
+        cycle: the sum fell by that day's whole total on the new day
+        (replayed: -1.53 h; and -0.98 h after a reload while the date was
+        behind, before the floor was saved)."""
+        if self.comfort_day_value(key) is None:
+            return None
+        ts = self._comfort_day.last_reset_ts(time.time())
+        return datetime.datetime.fromtimestamp(ts, self._comfort_day.tz)
+
+    @property
+    def comfort_day_available(self) -> bool:
+        """False after a failure of the counters, until a cycle counts."""
+        return self._comfort_day_failure is None
+
+    def _comfort_day_show_restored(self) -> None:
+        """At the start: the sensors show what was taken back (it never
+        raises)."""
+        try:
+            self._comfort_day_write(time.time())
+        except Exception:  # noqa: BLE001 - never stops the start
+            _LOGGER.debug("%s: comfort day write failed", self._config_entry.title,
+                          exc_info=True)
 
     def _comfort_state_write(self) -> None:
         """Write the Comfort sensor when what it shows changed."""
@@ -181,6 +355,23 @@ class ComfortStateMixin:
         except Exception:  # noqa: BLE001 - a save must never fail on it
             return None
 
+    def _comfort_day_save(self) -> dict[str, Any] | None:
+        try:
+            return self._comfort_day.to_dict()
+        except Exception:  # noqa: BLE001 - a save must never fail on it
+            return None
+
+    def _comfort_day_restore(self, data: Any, now: float) -> None:
+        """Take today's counters back (a save of another day, a malformed
+        one or none starts at zero)."""
+        try:
+            self._comfort_day.tz = dt_util.get_default_time_zone()
+            self._comfort_day.restore(data, now)
+        except Exception:  # noqa: BLE001 - a bad save starts at zero
+            self._comfort_day.reset()
+            _LOGGER.debug("%s: comfort day counters not taken back",
+                          self._config_entry.title, exc_info=True)
+
     def _comfort_state_restore(self, data: Any, now: float) -> None:
         """Take the saved memory back (a reload or restart keeps it; none
         saved, or older than an hour: the first cycle is heating resumed)."""
@@ -204,4 +395,6 @@ class ComfortStateMixin:
             "hysteresis_c": t.cfg.hysteresis_c,
             "warming_max_min": t.cfg.warming_max_s / 60.0,
             "failure": self._comfort_failure,
+            "today": self._comfort_day.to_dict(),
+            "today_failure": self._comfort_day_failure,
         }

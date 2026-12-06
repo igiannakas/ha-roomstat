@@ -102,6 +102,18 @@
       "preheat_recovery": {
         "default": "mdi:chart-timeline-variant"
       },
+      "too_cold_today": {
+        "default": "mdi:snowflake-thermometer"
+      },
+      "too_warm_today": {
+        "default": "mdi:sun-thermometer"
+      },
+      "warming_up_today": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "top_ups_today": {
+        "default": "mdi:counter"
+      },
       "comfort": {
         "default": "mdi:home-thermometer",
         "state": {

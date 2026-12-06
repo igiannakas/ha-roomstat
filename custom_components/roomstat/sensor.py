@@ -17,12 +17,15 @@
   is on), with what its learning has seen;
 * the comfort state (comfort.py, climate_comfort.py; 2.28.1): on target,
   warming up, too cold, too warm, cooling down or not heating, knowing why
-  the target moved.
+  the target moved;
+* its day (comfort_day.py; 2.28.2): the hours today too cold, too warm and
+  warming up, and the top-ups today, each reset at local midnight.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -40,6 +43,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .autotune import STATUSES
 from .comfort import STATES as COMFORT_STATES
+from .comfort_day import TOP_UPS
 from .const import CONF_KIND, DOMAIN, KIND_HOT_WATER
 from .preheat import STATES as PREHEAT_STATES
 from .regulation import MODES
@@ -268,7 +272,10 @@ async def async_setup_entry(
     comfort = RoomstatComfortSensor(coordinator, entry)
     # Written when its state changes (climate_comfort.py).
     coordinator.comfort_entity = comfort
-    async_add_entities([entity, override, *tuning, activity, comfort])
+    day = [RoomstatComfortDaySensor(coordinator, entry, d) for d in COMFORT_DAY_SENSORS]
+    # Written by the comfort state's day when due (climate_comfort.py).
+    coordinator.comfort_day_entities = {s.entity_description.key: s for s in day}
+    async_add_entities([entity, override, *tuning, activity, comfort, *day])
 
 
 class RoomstatTuningSensor(CoordinatorEntity, SensorEntity):
@@ -520,5 +527,119 @@ class RoomstatComfortSensor(CoordinatorEntity, SensorEntity):
         climate = self._climate
         try:
             return None if climate is None else climate.comfort_state
+        except Exception:  # noqa: BLE001 - a state write must never fail on it
+            return None
+
+
+# The comfort state's day (2.28.2): today's hours too cold, too warm and
+# warming up, and today's top-ups.  State class ``total`` with ``last_reset``
+# the start of the counters' local day: Home Assistant's long-term
+# statistics (sensor/recorder.py, 2026.11.0) start a new cycle from 0 at
+# each new ``last_reset`` and, within a cycle, follow the value down as well
+# as up, so a day's ``change`` (what the Heating insights card's "usual"
+# reads) is that day's count even when a restart takes back an older save
+# (``total_increasing`` read that drop as a meter reset and added the value
+# again).
+COMFORT_DAY_SENSORS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="too_cold",
+        translation_key="too_cold_today",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+    ),
+    SensorEntityDescription(
+        key="too_warm",
+        translation_key="too_warm_today",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+    ),
+    SensorEntityDescription(
+        key="warming_up",
+        translation_key="warming_up_today",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+    ),
+    SensorEntityDescription(
+        key=TOP_UPS,
+        translation_key="top_ups_today",
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=0,
+    ),
+)
+
+
+class RoomstatComfortDaySensor(CoordinatorEntity, SensorEntity):
+    """One of the comfort state's day counters (2.28.2).
+
+    It shows the value the room last wrote (climate_comfort.py writes it at
+    most every 5 min while its state is counted, at once when the state ends,
+    and at the day's reset), so the coordinator's refreshes record no row
+    between; a value of another day than the current one reads 0.  Its only
+    attribute is ``last_reset`` (the start of the day its value counts), which
+    changes only with the value at the day's reset, so it adds no recorder
+    row.  Unavailable after a failure of the counters, until a cycle counts
+    again.
+    """
+
+    _attr_has_entity_name = True
+    entity_description: SensorEntityDescription
+
+    def __init__(self, coordinator, entry: ConfigEntry,
+                 description: SensorEntityDescription) -> None:
+        """Initialize the day sensor."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_{description.translation_key}"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device info so this entity appears on the same device."""
+        return DeviceInfo(identifiers={(DOMAIN, self._entry.entry_id)})
+
+    @property
+    def _climate(self) -> Any:
+        return getattr(self.coordinator, "climate_entity", None)
+
+    @property
+    def available(self) -> bool:
+        """Available once the room's climate entity is, unless the counters
+        failed."""
+        climate = self._climate
+        if climate is None:
+            return False
+        try:
+            return bool(climate.comfort_day_available)
+        except Exception:  # noqa: BLE001 - a state write must never fail on it
+            return False
+
+    @property
+    def native_value(self) -> Any:
+        """Today's value as last written (unknown before the first count)."""
+        climate = self._climate
+        try:
+            return (
+                None if climate is None
+                else climate.comfort_day_value(self.entity_description.key)
+            )
+        except Exception:  # noqa: BLE001 - a state write must never fail on it
+            return None
+
+    @property
+    def last_reset(self) -> datetime | None:
+        """The start of the local day the value counts (None while the
+        sensor shows nothing)."""
+        climate = self._climate
+        try:
+            return (
+                None if climate is None
+                else climate.comfort_day_last_reset(self.entity_description.key)
+            )
         except Exception:  # noqa: BLE001 - a state write must never fail on it
             return None

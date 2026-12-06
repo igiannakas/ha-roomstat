@@ -238,7 +238,31 @@ def _install_ha_stubs() -> None:
         options: list | None = None
 
     class SensorEntity(_Entity):
-        pass
+        """``state_class``, ``last_reset`` and the final ``state_attributes``
+        as Home Assistant 2026.11.0's (sensor/entity.py): ``last_reset``
+        is an attribute only with the state class ``total``, and any other
+        state class with one set raises."""
+
+        @property
+        def state_class(self):
+            if hasattr(self, "_attr_state_class"):
+                return self._attr_state_class
+            description = getattr(self, "entity_description", None)
+            return getattr(description, "state_class", None)
+
+        @property
+        def last_reset(self):
+            return getattr(self, "_attr_last_reset", None)
+
+        @property
+        def state_attributes(self):
+            if last_reset := self.last_reset:
+                if self.state_class != SensorStateClass.TOTAL:
+                    raise ValueError(
+                        f"state_class {self.state_class} has set last_reset"
+                    )
+                return {"last_reset": last_reset.isoformat()}
+            return None
 
     mod(
         "homeassistant.components.sensor",
@@ -277,7 +301,7 @@ def _install_ha_stubs() -> None:
     mod("homeassistant.const", ATTR_TEMPERATURE="temperature", PRECISION_TENTHS=0.1,
         EVENT_HOMEASSISTANT_STOP="homeassistant_stop",
         UnitOfTemperature=types.SimpleNamespace(CELSIUS="°C"),
-        UnitOfTime=types.SimpleNamespace(MINUTES="min", SECONDS="s"),
+        UnitOfTime=types.SimpleNamespace(HOURS="h", MINUTES="min", SECONDS="s"),
         UnitOfEnergy=types.SimpleNamespace(KILO_WATT_HOUR="kWh"),
         UnitOfVolume=types.SimpleNamespace(CUBIC_METERS="m³"),
         PERCENTAGE="%",
@@ -746,6 +770,15 @@ def _settle(clock=None):
     entry = pending[-1]
     entry["cancelled"] = True
     _run(entry["callback"](None))
+
+
+def set_time_zone(monkeypatch, tz: datetime.tzinfo) -> None:
+    """Home Assistant's time zone from now on (``dt_util.get_default_time_zone``;
+    UTC by default), as a change of the configured zone would; ``monkeypatch``
+    puts the default back after the test."""
+    monkeypatch.setattr(
+        sys.modules["homeassistant.util.dt"], "get_default_time_zone", lambda: tz
+    )
 
 
 def reset_timers() -> None:

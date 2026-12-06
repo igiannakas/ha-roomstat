@@ -172,8 +172,10 @@ class _AutomationExtraData(ExtraStoredData):
     cold, the learned 30-minute recovery, the decision last logged), the
     valve look-ahead's learning under ``lookahead``, the hold's integral
     under ``integral`` (2.25.3: a restart or reload no longer starts it from
-    0), and the comfort state's memory under ``comfort`` (2.28.1: whether
-    the room has arrived since its target last moved).  Any other key an
+    0), the comfort state's memory under ``comfort`` (2.28.1: whether
+    the room has arrived since its target last moved), and its day's
+    counters under ``comfort_day`` (2.28.2: today's hours too cold, too warm
+    and warming up, and top-ups).  Any other key an
     older version saved is ignored when the data is read back.
     """
 
@@ -190,6 +192,7 @@ class _AutomationExtraData(ExtraStoredData):
         lookahead: dict[str, Any] | None = None,
         integral: dict[str, Any] | None = None,
         comfort: dict[str, Any] | None = None,
+        comfort_day: dict[str, Any] | None = None,
     ) -> None:
         self._state = state
         self._autotune = autotune
@@ -202,6 +205,7 @@ class _AutomationExtraData(ExtraStoredData):
         self._lookahead = lookahead
         self._integral = integral
         self._comfort = comfort
+        self._comfort_day = comfort_day
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-safe dict for the restore-state store."""
@@ -226,6 +230,8 @@ class _AutomationExtraData(ExtraStoredData):
             data["integral"] = self._integral
         if self._comfort is not None:
             data["comfort"] = self._comfort
+        if self._comfort_day is not None:
+            data["comfort_day"] = self._comfort_day
         return data
 
 
@@ -669,6 +675,8 @@ class RoomstatClimate(
                 # The comfort state's memory: whether the room has arrived
                 # since its target last moved (none: heating resumed).
                 self._comfort_state_restore(extra_dict.get("comfort"), now)
+                # Today's counters (a save of another day starts at zero).
+                self._comfort_day_restore(extra_dict.get("comfort_day"), now)
                 # The hold's integral, if saved within the hour on this TRV
                 # (restore_integral): a restart is a gap between cycles.
                 integral = restore_integral(
@@ -702,8 +710,10 @@ class RoomstatClimate(
         for note in tuner_notes:
             self._log(_LOGGER).info("auto-tune: %s", note)
         self._lookahead_check_setup()
-        # The Comfort sensor shows the state taken back until the first cycle.
+        # The Comfort sensor shows the state taken back until the first cycle,
+        # and the day's sensors today's counters taken back.
         self._comfort_state_write()
+        self._comfort_day_show_restored()
 
         # Carry on a heat burst (or stop) the TRV is still holding.  What
         # the TRV holds is the last command it took (or one still on its
@@ -1109,6 +1119,7 @@ class RoomstatClimate(
                 self._reg_state.integral_held_s,
             ),
             self._comfort_state_save(),
+            self._comfort_day_save(),
         )
 
     def _automation_snapshot(self) -> PersistedAutomationState:

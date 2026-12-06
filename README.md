@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.1-blue)
+![Version](https://img.shields.io/badge/version-2.28.2-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -172,7 +172,12 @@ changes.
   hours. A change of the target smaller than 0.3 °C changes nothing. While
   nobody is home a room above Away is cooling down, never too warm. Off,
   summer mode, an open window and Frost protection read `not_heating`.
-  Count its states in a dashboard with History stats.
+- **The comfort state's day.** Four sensors per room count today's hours
+  **Too cold**, **Too warm** and **Warming up**, and today's **Top-ups**
+  (Roomstat going back to holding the room's temperature after a heat-up
+  or with the valve shut). They reset at local midnight and keep long-term
+  statistics, so a dashboard can read a day's total without History stats
+  helpers.
 - **A preset temperature takes effect without a reload.** Changing a
   preset's temperature (the number entities) is applied to the running
   room at once; upstream reloads the room for it. Any other setting still

@@ -190,7 +190,10 @@ it into the HA modules.
   (`preheat_recovery`) and the valve look-ahead in use (`valve_lookahead`,
   only while its option is on), and the comfort state (`comfort`,
   `RoomstatComfortSensor`, 2.28.1; `comfort.py` the rule, HA-free,
-  `climate_comfort.py` the entity's side, see "Comfort state").
+  `climate_comfort.py` the entity's side, see "Comfort state") with its
+  day (`too_cold_today`, `too_warm_today`, `warming_up_today`,
+  `top_ups_today`, `RoomstatComfortDaySensor`, 2.28.2; `comfort_day.py`,
+  HA-free).
   `button.py`: resume schedule, reset auto-tune.
   `binary_sensor.py`: sensor degraded, out of band.
 - `config_flow.py`: setup and the options flow (sections). The Ki field
@@ -2411,7 +2414,7 @@ Read this before changing `autotune.py` or `AutotuneConfig`.
   simulates room + radiator + Tado TRV (with its own PI) + proxy in closed
   loop. Check control or auto-tune changes against it.
 
-## Comfort state (2.28.1)
+## Comfort state (2.28.1; its day, 2.28.2)
 
 Read this before changing `comfort.py`, `climate_comfort.py`,
 `ComfortConfig` or `RoomstatComfortSensor`.
@@ -2636,6 +2639,232 @@ Read this before changing `comfort.py`, `climate_comfort.py`,
   setback (it does no harm); the out-of-band sensor (`min_since`, 0.5 °C,
   30 min / 2 h) is unchanged and separate. Nothing here sends a command,
   and nothing in the regulation reads it.
+
+### The comfort state's day (2.28.2)
+
+- **The owner's request (6 Dec 2026, 11:25):** "Any chance we can
+  incorporate these into the custom module so I have a cleaner HA
+  install?" "These": the 16 helpers his Heating insights dashboard still
+  needed outside Roomstat, per room three history_stats on the comfort
+  sensor (the hours today `too_cold`, `too_warm`, `warming_up`,
+  `sensor.heating_insights_<room>_<state>_today`) and one counting the
+  regulation mode sensor entering `hold` (`..._hold_starts_today`, shown as
+  "top-ups"). Roomstat now gives the four per room
+  (`comfort_day.py`, HA-free, `ComfortDay`; `climate_comfort.py`
+  `_comfort_day_*`; `sensor.py` `COMFORT_DAY_SENSORS`,
+  `RoomstatComfortDaySensor`): `sensor.<device>_too_cold_today`,
+  `_too_warm_today`, `_warming_up_today` (duration, hours, state class
+  `total`, display precision 2) and `_top_ups_today` (state class `total`,
+  a count), each with `last_reset` (below), unique IDs
+  `<entry_id>_<key>_today`.
+- **Time** comes from the comfort evaluations (once per regulation cycle):
+  the interval between two belongs to the state the earlier one left. A
+  cycle that did not judge the room (no reading yet, a held reading) keeps
+  the state, so its interval counts to it. **An interval longer than 600 s
+  counts nothing** (`GAP_MAX_S`, = `RegulationConfig.cycle_watchdog_s`, a
+  test keeps them equal): nobody judged the room then (Home Assistant
+  down, cycles stalled), and a restart of a few minutes still counts as
+  the state it left. A clock that went back adds nothing for that step;
+  the next interval counts from the new time.
+- **The day** is Home Assistant's local day (`dt_util.get_default_time_zone`,
+  read at every evaluation; a DST day counts 23 or 25 hours). **The
+  counters belong to the local day of the latest evaluation; any other
+  day, earlier or later, starts them at zero** (review, 6 Dec 2026, item
+  3: until then only a later day did, so a clock set back over midnight
+  froze the counting until the clock caught up). Only an interval forward
+  in time is split, at each local midnight it spans, and only its share on
+  the current day counts; the share before midnight belongs to a day that
+  is over and is never shown. Read at any moment (`ComfortDay.value`,
+  `comfort_day_value`), a value of another day than the current one reads
+  0, so nothing written after midnight shows yesterday's total. With Home
+  Assistant's zoneinfo zones a midnight that a DST change skips or repeats
+  reads as the day's first instant (`day_start`, PEP 495's `fold` 0;
+  tested on Chile's midnight change). **The cycle's start**
+  (`ComfortDay.reset_ts`, the sensors' `last_reset`; delta review, 6 Dec
+  2026) is the instant the counters' day began: the start of their local
+  day in the zone in force when they started at zero, stored, not
+  recomputed. **After a change of time zone "the same day" is the same
+  date in the new zone**: the counters and their cycle carry on, its start
+  kept (London's midnight while in New York); a different date starts the
+  counters at zero, the cycle from that date's start in the new zone.
+  What a step of the clock or the zone does (through the entity,
+  `TestMidnight`; the statistics through `tests/test_comfort_day_statistics.py`,
+  below):
+  - a clock set back a few seconds over midnight (00:01:03 → 23:59:58):
+    the sensors show 0 for the 6th, then the 7th's count from 00:00 at
+    the next cycle; the statistics give the 6th its total (the late 0 is
+    written into a period already compiled) and the 7th its count;
+  - set back an hour (00:30 → 23:30): the 6th's last half hour counts
+    again from zero (on the 6th's counters, shown under the 7th's
+    `last_reset`), and is taken off again at the real midnight: the
+    statistics give the 7th what its counters show; with a reload or
+    restart while the date is behind too (the floor comes back with the
+    save; the delta review's d12, `back1810@00:03:30 reload`: the 7th
+    −0.978 h before, +0.514 h now, the 6th 1.917 h both);
+  - a change of time zone that keeps the date (London 11:03 → New York
+    06:03, both the 6th; the delta review's d5): nothing changes, the
+    cycle carries on; the London day's statistic is what the sensor
+    showed (2.95 h for a counter of 2.983 h; 3.90 h before, when
+    `last_reset` moved to New York's midnight and the day so far was
+    counted again);
+  - one that moves the date back (London 00:43 → New York, 19:43 on the
+    5th there; d10): the counters start at zero for New York's 5th, shown
+    under London's 6th `last_reset` (the floor) until New York's
+    midnight, so that cycle ends on New York's 5th total (4.27 h) and the
+    43 min of London's 6th shown before it are gone from the statistics,
+    as from the sensor, which replaced them; the statistics' New York 5th
+    (6.18 h) also holds London's 5th evening (1.92 h), since their day is
+    the zone they are read in; every cycle's last value is counted once;
+  - a zone further east (London 20:13 → Auckland, 09:13 on the 7th) is a
+    new date: its own cycle at once.
+- **Top-ups** (`_comfort_state_note_decision`, called by the regulated path
+  right after the regulator): a regulated decision of `hold` whose previous
+  regulated decision was another mode (heat, coast or stop), counted on the
+  day of its evaluation. **The first regulated decision after a start or a
+  reload counts only when its previous mode is known** (review, item 2;
+  until then it never counted, so a release on that cycle was lost):
+
+  | at the first regulated cycle | previous mode | a `hold` then |
+  |---|---|---|
+  | a command of ours on its way (`_held_command`, the saved `CommandRecord` within 360 s): heat or hold | `resume_mode` of it: heat, hold | counted unless hold (a restart while holding adds none) |
+  | the same, an off on its way | coast | counted (shut) |
+  | the valve showing a setpoint (at the start, or first seen on this cycle) | `resume_mode`: heat, coast at the frost level, else hold | counted unless hold |
+  | the valve off, no setpoint shown (`_resume_pending`, `trv.off`) | stop (`resume_mode(None)`) | counted: the valve is shut |
+  | the valve not off and no setpoint shown (on its Tado schedule) with nothing on its way (`_resume_pending` and not `trv.off`) | stop, a default | **not counted** (`resume_known` False) |
+
+  Later cycles are counted as ever (`_comfort_decided`). Cycles that do
+  not regulate (off, summer, no data, waiting, the room sensor lost) are
+  no decisions: a stop, an hour of Off, then a hold is a top-up (the valve
+  was shut); a hold, Off, then a hold is none. A window's frost protection
+  is regulated (stop), so the hold after its close is one. The cycle's flag
+  (`_comfort_top_up`) is taken by its day count, so the cycles after it
+  add none. The old helper counted every change of the regulation mode
+  sensor to `hold`, including the one after Home Assistant restarted
+  (unavailable, then `hold`).
+- **Persistence** (`comfort_day` in the restore-state extra data: the day,
+  the three counters in seconds, the top-ups, the last evaluation's time
+  and state, the cycle's start `reset_ts` and the floor `floor_ts`): a save of today (local) carries on, the interval since it
+  under the same gap bound; a save of another day, earlier or later, one
+  without a readable day, or none (2.28.1) starts at zero. **Each field is
+  checked on its own** (review, item 5): a counter that is not a finite
+  number (a bool is not one, nor an integer too large for a float) within
+  0 and `LONGEST_DAY_S` + `GAP_MAX_S` (25 h + 600 s) starts at zero, the
+  others kept; top-ups that are not an int (a bool is not one) within 0
+  and `MAX_TOP_UPS` (1,500: one per 60-s cycle of a 25-h day) start at
+  zero; a last evaluation whose time is not one, is in the future, or
+  whose state is not a string is unknown (no interval counted to it); the
+  cycle's start (`reset_ts`) that is not an instant (finite, not a bool),
+  is after now or more than 26 h from the saved day's start in the
+  current zone (UTC−12 to UTC+14), or is missing (a save of the build
+  before it), is the saved day's start in the current zone; the floor
+  (`floor_ts`) is taken back **whatever the save's day** (a save of the 7th
+  taken back on the 6th after a clock set back is exactly when it is
+  needed) unless it is not an instant or is more than 25 h ahead (then
+  none). Nothing in a save raises. The sensors show what was taken back at the
+  start (`_comfort_day_show_restored`), unknown when there is none. The
+  extra data is written every 15 min and at a clean stop, so after a crash
+  it can be older than the sensors' last rows: the counters then go back
+  to the save, and the statistics follow them down (below).
+- **The statistic the dashboard reads, and `total` with `last_reset`**
+  (review, item 1; source checked: Home Assistant **2026.11.0**,
+  `components/sensor/recorder.py` `compile_statistics` lines 770-871 and
+  `_last_reset_as_utc_isoformat` 555-568, `reset_detected` 524-552, the
+  history fetch 598-605; `components/sensor/entity.py` `last_reset`
+  293-298 and the final `state_attributes` 385-411; `sensor/const.py`
+  `DEVICE_CLASS_UNITS` 674 and `DEVICE_CLASS_STATE_CLASSES` 835;
+  `recorder/statistics.py` 768-770, a 5-min period is compiled once). The
+  insights card asks `recorder/statistics_during_period` with `period:
+  "day"`, `types: ["change"]`. For state class `total`, a `last_reset`
+  different from the last one compiled starts a new cycle whose first
+  value counts in full from 0; within a cycle the sum follows the state
+  down as well as up. So a day's `change` is what the counters showed that
+  day, even when a restart takes back an older save. `total_increasing`
+  (until this review; the old helpers') reads any value under 0.9 × the
+  previous as a meter reset and adds the new value again: in the review's
+  p2 a crash 45 min into a cold spell took back the save made 15 min
+  before it, the counter went on to 1.20 h and the statistics said 1.90 h:
+  the value last shown before the crash (0.70 h) was counted again
+  (replayed again: `total_increasing` 1.90, `total` 1.20). `last_reset`
+  is the cycle's start (above) as an aware datetime (its zone is only
+  for display: the statistics compare the instant in UTC; a test pins the
+  instant, New York's midnight, not the zone)
+  (`comfort_day_last_reset`, `ComfortDay.last_reset_ts`), or the current
+  day's start while the counters' day is another, **never earlier than one
+  given before** (`ComfortDay.floor_ts`, one for the four sensors: they
+  are written together from the same counters, so a value one of them
+  showed is the one the others show; saved with the counters): with the
+  earlier day's own, the 0 written after a clock set back over midnight
+  (its row timed before midnight, in a period already compiled, so the
+  start state of the next) continued the earlier day's cycle and took its
+  whole total off the new day (replayed: −1.53 h); kept at the later one,
+  the 0 is that cycle going down. **The floor is saved** (delta review,
+  MINOR 1): a restart or reload while the date is behind, before a period
+  after midnight has been compiled, found the statistics' last cycle still
+  the earlier day's, and without the floor the 0 continued it (d12:
+  −0.978 h). Neither the hours (duration accepts every state class and
+  hours) nor the count (no device class, no unit) raise a warning;
+  `last_reset` with any state class but `total` raises in
+  `state_attributes` (the harness's `SensorEntity` does the same). **No 0
+  is written first at the day's reset** (2.28.2 before the review did,
+  against the meter-reset rule): a new `last_reset` already counts the new
+  day's first value from 0, and a 0 first would only add a row.
+  Replayed (`tests/ha_statistics.py`, a helper: the sum compile for both
+  state classes, each 5-min period compiled once in wall time from the
+  rows recorded by then; `tests/test_comfort_day_statistics.py` asserts
+  through the entity that every `last_reset` cycle's last shown value is
+  counted once and no day is negative: p2, the delta review's d11 and d12
+  variants, d5 and d10; scratch replays also covered an ordinary day, a
+  day of 0, a clean restart mid-day, a 2.28.1 save (unknown at first:
+  `total_increasing` 1.28 h for a counter of 0.67, `total` 0.67), London's
+  23-h and 25-h days and midnight (the review's p1: the day's last 30 s,
+  after its last row, are not in the statistics, as before)). In every
+  case the statistics count each cycle's last shown value once; a day's
+  `change` is the sensor's day when the zone did not change.
+- **Recorder:** each sensor's only attribute is `last_reset`, which
+  changes at the day's reset, in the same write as its value: one
+  attributes row per sensor per day, and on a day whose value stays 0 that
+  write changes only the attribute, one state row more; each sensor shows the value last written (`comfort_day_value`),
+  not the live count, so the coordinator's refreshes record nothing new; a
+  value of another day reads 0, so a refresh after midnight writes the
+  reset (0, the new `last_reset`) even before a cycle has run. (The
+  comfort sensor itself still has no attributes.) Written
+  (`_comfort_day_due`): at most every `DAY_WRITE_INTERVAL_S` (300 s, the
+  hot water side's `VOLATILE_REFRESH_S`) while its state is counted; at
+  every change in the last 300 s before local midnight, so the day's last
+  row holds its total to within a cycle; at once when its state ends, for
+  a top-up, and at the day's reset. A day's statistics miss at most the
+  one cycle before midnight (about 60 s) per counted state. Rows a day per
+  room (four sensors): the simulated day on `tests/tado_plant.py` (Night,
+  Comfort 06:00–22:00, Night) 24; the worst case, a room too cold
+  all day, 292 for that sensor (288 at 5 min, 4 more before midnight, the
+  reset) and a few for the others (`TestTheWrites`).
+- **Never stops the regulation:** the counting and the writes are
+  contained (`_comfort_day_cycle`), a failure logged once per distinct
+  error with its traceback through the room's logger; the four sensors are
+  then unavailable until a cycle counts again (the counters are kept). The
+  comfort state itself is unaffected. A before/after run of the review's
+  15.5-h day (`compare_scenario.py`, the regulation's every command, state
+  write, mode, integral and setpoint, and the restore data but the comfort
+  keys) is identical with and without the day sensors attached.
+- **Diagnostics:** the comfort block's `today` (the save) and
+  `today_failure`.
+- **Not covered, deliberately:** the hours `cooling_down`, `on_target` and
+  `not_heating` (no sensor asked for them); a top-up's size or length; an
+  interval within the gap bound across a restart counts to the state it
+  left even if the room changed meanwhile; time zones whose midnight a
+  non-zoneinfo tzinfo misplaces; a failure is logged once per consecutive
+  message (two failures whose messages alternate are each logged every
+  time); a write that fails is retried only at the next change that makes
+  one due (the value is booked as shown); a restart across midnight loses
+  up to 5 minutes of the old day (from its last row, written at most 5 min
+  before, to midnight) in the statistics; a forward clock glitch (the
+  clock a day or more ahead, then back) leaves the floor at that day until
+  the date catches up (saved with it; a save more than 25 h ahead is
+  dropped), each midnight's drop read within its cycle meanwhile; two
+  top-up consequences of the resume table: Roomstat switched Off across a
+  restart counts one on the first hold after On (the valve reads off with
+  no setpoint: shut), and a hold whose command was at the frost level
+  (sent as an off) counts one on a restart.
 
 ## Removed
 
@@ -3782,6 +4011,16 @@ ruff check .
 - The hot water entry's tests (2.28.0) are listed under "Hot water and
   boiler statistics"; `tests/hotwater_harness.py`, `hotwater_replay.py`,
   `hotwater_rig.py` and `vol_stub.py` are their helpers, not test modules.
+- `tests/test_comfort_day.py` (2.28.2: the day's counters, HA-free: the
+  hours, the gap, midnight and DST, a clock set back over midnight and a
+  change of time zone, the cycle's start and the floor, each save field),
+  `tests/test_comfort_day_statistics.py` (the sensors' statistics through
+  the entity and `tests/ha_statistics.py`, a helper, not a test module)
+  and
+  `tests/test_comfort_day_entity.py` (through the entity and its four
+  sensors: top-ups and the first decision after a start, midnight, a clock
+  set back, a change of time zone (`ha_harness.set_time_zone`), the writes,
+  `last_reset`, a day's rows), see "Comfort state".
 - `tests/test_comfort.py` (2.28.1: the comfort state's rule, HA-free) and
   `tests/test_comfort_entity.py` (through the entity and its sensor), see
   "Comfort state".
@@ -3801,7 +4040,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.1; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.2; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

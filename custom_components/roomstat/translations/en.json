@@ -679,6 +679,18 @@
           "cooling_down": "Cooling down",
           "not_heating": "Not heating"
         }
+      },
+      "too_cold_today": {
+        "name": "Too cold today"
+      },
+      "too_warm_today": {
+        "name": "Too warm today"
+      },
+      "warming_up_today": {
+        "name": "Warming up today"
+      },
+      "top_ups_today": {
+        "name": "Top-ups today"
       }
     },
     "button": {
