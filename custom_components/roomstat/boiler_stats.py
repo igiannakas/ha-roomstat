@@ -26,7 +26,11 @@ and carries its gas, the model below.  The flame-out is seen 19-50 s after
 the peak and the ending ("call" or "cut_out") 120 s after that, so a burn is
 integrated as it runs, cut back to its peak when the flame-out arrives, and
 given its ending when that arrives.  The ending is the authority for a
-cut-out (the fast flag of the flame-out is only an early guess).  A day is
+cut-out (the fast flag of the flame-out is only an early guess), booked by
+:func:`boiler.booked_ending`: a call ending read from an overtake that came
+after one of Roomstat's own hot water commands (``note_command``) is read
+from the peak instead.  An ending that never comes is not known
+``ended_by_wait_s`` after the flame-out was seen.  A day is
 the local date a burn ENDS on: a closed burn is booked wholly to that day (its
 gas, its minutes, its longest burn, its cut-out when its ending says it was
 one), so a daily counter never grows after its
@@ -71,7 +75,7 @@ Store
 -----
 :meth:`BoilerStats.to_store` / :meth:`BoilerStats.from_store` are the
 ``roomstat.boiler_stats`` Store's data (``STORE_VERSION`` 1,
-``STORE_MINOR_VERSION`` 1; :func:`migrate_store` is its migrate function).
+``STORE_MINOR_VERSION`` 2; :func:`migrate_store` is its migrate function).
 Nothing in it is large per recorded attribute: it is Store data only.
 """
 from __future__ import annotations
@@ -88,6 +92,7 @@ from .boiler import (
     BurnerEvent,
     BurnerEventKind,
     ObserverView,
+    booked_ending,
 )
 from .parameters import (
     BoilerObserverConfig,
@@ -98,7 +103,7 @@ from .parameters import (
 
 STORE_KEY = "roomstat.boiler_stats"
 STORE_VERSION = 1
-STORE_MINOR_VERSION = 1
+STORE_MINOR_VERSION = 2
 
 # The regulator's mode names (regulation.MODE_HEAT / MODE_COAST).
 MODE_HEAT = "heat"
@@ -146,6 +151,10 @@ SEED_READINGS: tuple[tuple[float, float], ...] = (
 )
 
 LEDGER_BIN_S = 120.0
+# The hot water commands kept for booking endings (``note_command``): an
+# ending comes 120 s after its flame-out, so an hour is plenty.
+COMMAND_KEEP_S = 3600.0
+COMMAND_KEEP_MAX = 50
 _CLOCK_BACK_S = 5.0
 _PRUNE_EVERY_S = 600.0
 _EPS = 1e-6
@@ -204,7 +213,9 @@ class BurnRecord:
     is the model's own, never scaled.  ``call_to_flame_s``: from the call
     (a zone's or the hot water's) to the first flame of that call, None for
     a relight within the call or a burn joined.  ``pause_before_s``: from
-    the previous burn's peak to this flame.
+    the previous burn's peak to this flame.  ``out_ts``: when the flame-out
+    was seen (19-90 s after the peak); the ending comes 120 s after it.  None
+    for a record saved before 2.28.3 and a burn closed without a flame-out.
     """
 
     start_ts: float
@@ -216,6 +227,12 @@ class BurnRecord:
     peak_flow_c: float | None = None
     call_to_flame_s: float | None = None
     pause_before_s: float | None = None
+    out_ts: float | None = None
+
+    @property
+    def seen_out_ts(self) -> float:
+        """When its flame-out was seen (the peak for a record without it)."""
+        return self.out_ts if self.out_ts is not None else self.end_ts
 
     @property
     def duration_s(self) -> float:
@@ -249,7 +266,7 @@ class BurnRecord:
             "condensing_s": {k.value: round(v, 2) for k, v in self.condensing_s.items()},
             "gas_kwh": {k.value: round(v, 5) for k, v in self.gas_kwh.items()},
             "peak_flow_c": self.peak_flow_c, "call_to_flame_s": self.call_to_flame_s,
-            "pause_before_s": self.pause_before_s,
+            "pause_before_s": self.pause_before_s, "out_ts": self.out_ts,
         }
 
     @classmethod
@@ -264,7 +281,8 @@ class BurnRecord:
             load_s=loads(data["load_s"]), condensing_s=loads(data["condensing_s"]),
             gas_kwh=loads(data["gas_kwh"]), peak_flow_c=_opt(data.get("peak_flow_c")),
             call_to_flame_s=_opt(data.get("call_to_flame_s")),
-            pause_before_s=_opt(data.get("pause_before_s")))
+            pause_before_s=_opt(data.get("pause_before_s")),
+            out_ts=_opt(data.get("out_ts")))
 
 
 @dataclass
@@ -334,7 +352,9 @@ class OverlayEvent:
     capped at 240 (None when the room's readings never came).  ``baseline``
     is what it was set against (REFERENCE_BASELINE's keys plus ``source``,
     ``events`` and ``call_s``).  ``gas_kwh`` is the model's gas, scaled by the
-    meter's factor when the event closed.
+    meter's factor when the event closed.  ``judged``: the verdict compares it
+    with its baseline (False: "Too short to judge", :func:`comparable`; left
+    out of the overlay's tally).
     """
 
     room: str
@@ -355,6 +375,7 @@ class OverlayEvent:
     gas_kwh: float
     baseline: dict
     verdict: str
+    judged: bool = True
 
     @property
     def no_flame_share(self) -> float:
@@ -371,6 +392,7 @@ class OverlayEvent:
             "condensing_share": self.condensing_share,
             "minutes_to_target": self.minutes_to_target, "gas_kwh": self.gas_kwh,
             "baseline": dict(self.baseline), "verdict": self.verdict,
+            "judged": self.judged,
         }
 
     @classmethod
@@ -389,7 +411,50 @@ class OverlayEvent:
             condensing_share=_num(data["condensing_share"]),
             minutes_to_target=_opt(data.get("minutes_to_target")),
             gas_kwh=_num(data["gas_kwh"]), baseline=dict(baseline),
-            verdict=str(data["verdict"]))
+            verdict=str(data["verdict"]), judged=_judged(data))
+
+
+# The fewest cut-outs a buffer attempt's baseline must expect for its call
+# before "fewer" can show (2.28.3).
+MIN_EXPECTED_CUT_OUTS = 1.0
+TOO_SHORT = "Too short to judge"
+
+
+def comparable(kind: str, call_s: float, baseline: dict, cfg: BoilerStatsConfig) -> bool:
+    """Whether an event's verdict can compare it with its baseline.
+
+    A heat-up always can.  A buffer attempt is set against the baseline's
+    cut-outs scaled to its call (the reference: 10 in 83 min), so it needs
+    ``buffer_min_call_s`` of call and a baseline that expects at least one
+    cut-out (``MIN_EXPECTED_CUT_OUTS``, against the scaled figure as shown,
+    to 0.1) in it: with less, a call with no cut-out is what the room would
+    have done alone, and "fewer" cannot show.  6 Dec 2026, 11:42: hot water
+    joined the living room's call of 2.6 min, the room 0.01 °C under its
+    target; 0 cut-outs against 0.3 read "Overlay helped" and was counted as
+    a joined heat-up.  With the reference baseline a call needs 474 s
+    (7.9 min; 0.95 expected, shown as 1.0) to be judged."""
+    if kind != KIND_BUFFER:
+        return True
+    if not _finite(call_s) or call_s < cfg.buffer_min_call_s:
+        return False
+    expected = baseline.get("cut_outs") if isinstance(baseline, dict) else None
+    return _finite(expected) and expected >= MIN_EXPECTED_CUT_OUTS
+
+
+def too_short_text(cut_outs: float, call_s: float, expected: float) -> str:
+    """The verdict of an event that cannot be compared."""
+    return (f"{TOO_SHORT}: {_plural(cut_outs, 'cut-out')} in {call_s / 60:.0f} min of call, "
+            f"{expected:g} expected")
+
+
+def _judged(data: dict) -> bool:
+    """A saved event's ``judged``: a save from before 2.28.3 has none, and
+    its verdict says (a "Too short" one was never judged); ``migrate_store``
+    re-judges such saves first."""
+    judged = data.get("judged")
+    if isinstance(judged, bool):
+        return judged
+    return not str(data.get("verdict", "")).startswith(TOO_SHORT)
 
 
 # ----------------------------------------------------------------------
@@ -591,9 +656,16 @@ def migrate_store(old_major: int, old_minor: int, data: dict) -> dict:
     ``STORE_MINOR_VERSION``.
 
     1.0 kept no saving estimate (the figure was worked out on read): 1.1
-    keeps ``saving_kwh`` per day and per run, ``done`` per run.  A newer
-    major version cannot be read (``ValueError``: the Store then starts the
-    statistics afresh).
+    keeps ``saving_kwh`` per day and per run, ``done`` per run.  1.2 (2.28.3)
+    keeps ``judged`` per overlay event: each saved event is judged once more
+    by :func:`comparable` (with the default ``BoilerStatsConfig``, which no
+    option changes), and one that cannot be compared gets the "Too short to
+    judge" verdict, so it leaves the tally; the rest keep their verdict word
+    for word.  Burn records gain ``out_ts`` (None in older saves: their
+    ending waits are counted from the peak, as before).  A newer minor
+    version (a downgrade) is passed through: its extra keys are ignored.  A
+    newer major version cannot be read (``ValueError``: the Store then starts
+    the statistics afresh).
     """
     if old_major != STORE_VERSION:
         raise ValueError(f"unknown Store version {old_major}.{old_minor}")
@@ -608,7 +680,38 @@ def migrate_store(old_major: int, old_minor: int, data: dict) -> dict:
             data["runs"] = [{**r, "saving_kwh": r.get("saving_kwh", 0.0),
                              "done": r.get("done", True)} if isinstance(r, dict) else r
                             for r in runs]
+    if old_minor < 2:
+        events = data.get("events")
+        if isinstance(events, list):
+            data["events"] = [_rejudge_saved(e) for e in events]
     return data
+
+
+def _rejudge_saved(event: object) -> object:
+    """A saved overlay event (1.0 or 1.1) judged by :func:`comparable`.
+    Anything that is not a readable event is passed through untouched (the
+    Store's loader drops what it cannot read)."""
+    if not isinstance(event, dict) or "judged" in event:
+        return event
+    try:
+        kind = str(event["kind"])
+        call_s = _num(event["call_s"])
+        baseline = event["baseline"]
+        cut_outs = _num(event["cut_outs"])
+        verdict = str(event["verdict"])
+    except (KeyError, TypeError, ValueError):
+        return event
+    out = dict(event)
+    if verdict.startswith(TOO_SHORT):
+        out["judged"] = False
+    elif comparable(kind, call_s, baseline, BoilerStatsConfig()):
+        out["judged"] = True
+    else:
+        expected = baseline.get("cut_outs") if isinstance(baseline, dict) else None
+        out["judged"] = False
+        out["verdict"] = too_short_text(cut_outs, call_s,
+                                        expected if _finite(expected) else 0.0)
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -701,6 +804,8 @@ class BoilerStats:
         self._call_since: float | None = None
         self._flame_in_call = False
         self._last_room: dict[str, tuple[float, float | None, float | None]] = {}
+        # Our own hot water commands that may have landed (``note_command``).
+        self._commands: list[float] = []
         self._lines: list[str] = []
         self._pruned_ts = -math.inf
 
@@ -866,21 +971,40 @@ class BoilerStats:
             if event.burn_s is not None and _finite(event.burn_s) and event.burn_s >= 0:
                 end = self._open.start_ts + event.burn_s
             end = max(end, self._open.start_ts)
-            self._close_burn(end, event.peak_flow_c, None)
+            self._close_burn(end, event.peak_flow_c, None, out_ts=event.ts)
         elif event.kind is BurnerEventKind.ENDED_BY:
             for rec in reversed(self._records):
                 if rec.ended_by is None and rec.end_ts <= event.ts + 1.0:
-                    rec.ended_by = event.ended_by or ENDED_BY_UNKNOWN
+                    # A call ending read from an overtake our own command
+                    # caused is not one (``booked_ending``).
+                    booked = booked_ending(event, self._commands, self.obs_cfg)
+                    rec.ended_by = booked or ENDED_BY_UNKNOWN
                     if rec.ended_by == ENDED_BY_CUT_OUT:
                         # To the day the burn ends on, as the rest of it.
                         self._day(rec.end_ts)["cut_outs"] += 1
                     break
 
     def _settle_endings(self, now: float) -> None:
-        """A burn whose ending never came (the observer lost the pipes)."""
+        """A burn whose ending never came (the observer lost the pipes).
+        Counted from when its flame-out was seen, which the ending follows by
+        120 s: until 2.28.3 it was counted from the peak, and a flame-out seen
+        69 s after it (6 Dec 2026 14:24, the 14:00 run's cut-out) was settled
+        as not known 9 s before its cut-out arrived."""
         for rec in reversed(self._records[-6:]):
-            if rec.ended_by is None and now - rec.end_ts > self.cfg.ended_by_wait_s:
+            if rec.ended_by is None and now - rec.seen_out_ts > self.cfg.ended_by_wait_s:
                 rec.ended_by = ENDED_BY_UNKNOWN
+
+    def note_command(self, ts: float) -> None:
+        """A hot water command of Roomstat's own (a switch-on or a hand-back)
+        went out at ``ts`` and may have landed (its outcome ok or unknown).
+        The manager calls it in step order, before the steps that follow, so
+        every ending booked after it sees it.  Not saved: an ending pending
+        across a restart is never resolved (the observer starts afresh)."""
+        if not _finite(ts):
+            return
+        self._commands.append(float(ts))
+        cutoff = ts - COMMAND_KEEP_S
+        self._commands = [t for t in self._commands if t >= cutoff][-COMMAND_KEEP_MAX:]
 
     # -- integration ----------------------------------------------------
 
@@ -918,7 +1042,8 @@ class BoilerStats:
                 burn.segs[-1] = (start, keep, load, cond, new_kwh)
         burn.cursor = min(burn.cursor, end_ts)
 
-    def _close_burn(self, end_ts: float, peak: float | None, ended_by: str | None) -> None:
+    def _close_burn(self, end_ts: float, peak: float | None, ended_by: str | None,
+                    *, out_ts: float | None = None) -> None:
         burn = self._open
         if burn is None:
             return
@@ -945,7 +1070,7 @@ class BoilerStats:
         record = BurnRecord(start_ts=burn.start_ts, end_ts=max(end_ts, burn.start_ts),
                             ended_by=ended_by, load_s=load_s, condensing_s=cond_s, gas_kwh=gas,
                             peak_flow_c=peak, call_to_flame_s=burn.call_to_flame_s,
-                            pause_before_s=burn.pause_s)
+                            pause_before_s=burn.pause_s, out_ts=out_ts)
         end_day["longest_burn_s"] = max(end_day["longest_burn_s"], record.duration_s)
         self._records.append(record)
 
@@ -1163,7 +1288,7 @@ class BoilerStats:
             return                                   # the burn under way has not ended
         burns = self._event_burns(event)
         wait = self.cfg.ended_by_wait_s
-        if any(r.ended_by is None and now - r.end_ts < wait for r in burns):
+        if any(r.ended_by is None and now - r.seen_out_ts < wait for r in burns):
             return
         event.phase = "settling"
         self._try_settle(event, now)
@@ -1219,6 +1344,7 @@ class BoilerStats:
             minutes_to_target=minutes,
             gas_kwh=sum(r.total_gas_kwh for r in burns) * scale, baseline={}, verdict="")
         result.baseline = self._baseline(result)
+        result.judged = comparable(result.kind, result.call_s, result.baseline, self.cfg)
         result.verdict, line = self._verdict(result, event.room)
         self._events.append(result)
         if len(self._events) > self.cfg.keep_events:
@@ -1266,9 +1392,12 @@ class BoilerStats:
         b_cut = base["cut_outs"]
         what = "heat-up" if event.kind == KIND_HEATUP else "buffer attempt"
         cuts = _plural(event.cut_outs, "cut-out")
-        if event.kind == KIND_BUFFER and event.call_s < self.cfg.buffer_min_call_s:
-            text = f"Too short to judge: {cuts} in {event.call_s / 60:.0f} min of call"
-            return text, f"{room} {what}: {text[0].lower()}{text[1:]}"
+        if not event.judged:
+            text = too_short_text(event.cut_outs, event.call_s, b_cut)
+            return text, (f"{room} {what}: too short to judge: {cuts} in "
+                          f"{event.call_s / 60:.0f} min of call, where {b_cut:g} were "
+                          "expected without hot water, so fewer could not show; "
+                          "not counted in the overlay's totals")
         if not event.overlaid:
             text = f"Alone: {cuts} (baseline {b_cut:g})"
             return text, f"{room} {what} alone: {cuts} (baseline {b_cut:g})"
@@ -1314,8 +1443,8 @@ class BoilerStats:
         baselines; negative when it did worse), condensing burner minutes
         gained and the kWh estimate (a range and its middle)."""
         events = [e for e in self._events
-                  if e.overlaid and e.baseline and (since is None or e.start_ts >= since)
-                  and not e.verdict.startswith("Too short")]
+                  if e.overlaid and e.judged and e.baseline
+                  and (since is None or e.start_ts >= since)]
         cut_outs = sum(e.baseline["cut_outs"] - e.cut_outs for e in events)
         starts = sum(e.baseline["burns"] - e.burns for e in events)
         gained = sum((e.condensing_share - e.baseline["condensing_share"])

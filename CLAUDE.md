@@ -2946,10 +2946,81 @@ below come from the pipe recordings of 4-5 Dec 2026
   overtakes the flow by at least 1.5 °C within 120 s: the demand ended and
   the boiler shut itself). Pipes older than 900 s make the observer stale,
   and the controller falls back (below).
-  - **A pump slosh after a call is no flame** (fifth review, G;
-    `relight_guard_s`, 90 s): a climb that starts within 90 s of the last
-    burn's peak is not an ignition once the return has overtaken the flow
-    since that peak. When a call ends the zone valves shut and the pump's
+  - **A pump slosh after a call is no flame** (2.28.3: `relight_guard_s`
+    60 s **from the overtake**, and the confirmation; until then 90 s from
+    the peak, the fifth review's G, below). A climb that starts at or after
+    the overtake (the first reading after the last burn's peak, while its
+    ending was open, with the return `call_end_overtake_c` over the flow:
+    `_overtake_ts`, set in `_flame_out` from the history or in
+    `_watch_overtake`) and less than 60 s after it is set aside
+    (`_slosh`, `_hold`); a climb that began before the overtake is lit as
+    any. **Why the overtake** (6 Dec 2026, the ESPHome node's first
+    comparison, `.claude/handover/boiler-node-first-comparison-2026-12-06.md`):
+    the slosh follows the valves shutting, not the peak. Measured with the
+    observer (scratch `r2283/measure2.py`; 20-s data on all four
+    recordings): the six recorded sloshes began 0 s (4 Dec 17:49:14, 5 Dec
+    18:20:13, 6 Dec 01:12:43: the climb's low is the overtake's reading),
+    20.3 s (6 Dec 11:20:03, A), 20.4 s (11:51:01, B) and 19.4 s (12:47:42,
+    C) after the overtake, but 49.8-70.2 s after the peak, and C 109 s
+    after the burn's highest reading (the living room's valve throttled the
+    burn, 59 → 14 → 0 %, before the call ended; Roomstat's peak is the top
+    of the last fall, 12:46:33, so its 90-s rule held C by 20 s, the node's
+    110-s rule did not). The real relights after an overtaken burn: 6 Dec
+    11:44:03, 80 s after the 11:42:43 overtake (a hot water burn; whether
+    Roomstat's 60-s slope sees it depends on the tick's phase, see the
+    known limits; live it was lit at 11:48:02), then 416 s and more. 60 s: 39.6 s over the
+    latest slosh, 20 s under that relight (the brief's bar was 20 s either
+    side; at 20-s resolution each figure is good to about 20 s). Rejected:
+    keeping the peak (the six spread 50-109 s, where relights begin at
+    129-150 s from the peak); the node's 110 s on the overtake (it would
+    hold the 80-s relight and rest it on the confirmation).
+    **The confirmation** (`relight_confirm_s` 120 s, `_check_held`; the
+    node's `boiler_relight_confirm_s`): a climb set aside is lit after
+    all, timed at its own start (`BurnerEvent.confirmed`, `start_return_c`,
+    `pause_s` from the peak, the burn's flow since the start kept for its
+    peak), when from 120 s after it began the gap is still `off_gap_c`
+    (3.0) on two **reports** 10 s or more apart (`CONFIRM_SPACING_S`: the
+    node's two readings are 10 s apart; Home Assistant's two sensors report
+    within milliseconds, so closer reports are one reading). **A tick never
+    confirms** (`_evaluate(fresh=False)`; review of 2.28.3, A2): the node
+    reads both sensors every 10 s, Roomstat knows only what was published,
+    so a held value a tick re-reads is not a reading. Until the review the
+    tick counted, and a slosh followed by silent sensors whose last report
+    showed the flow 3.5 °C over the return was lit by two ticks (the
+    reviewer's `case_stagnant`, `test_a_slosh_then_silent_sensors_with_the_gap_open_is_never_lit`:
+    now held until the stale rule forgets it 15 min after the last report,
+    never lit). On the 20-s stream a real relight is confirmed 140-160 s
+    after its start (the first report at or after 120 s, then the next);
+    later when the pipes report less often. Any picture, a tick's
+    included, with the gap under 3.0 drops it (the latest values show no
+    flame), and a dropped climb is not set aside again (`_dropped_start`; the
+    same climb seen again keeps its clock); an unusable reading decides
+    nothing; a gap of `stale_s` forgets it; an ordinary ignition (a later
+    climb past the guard) lights instead and forgets it; a restart forgets
+    it (the observer is not saved; the start-up rule may light a burn under
+    way at the first report). While held nothing shows it (`held_since`
+    only): not lit, the status not firing. The six sloshes read -2.1 to
+    +1.1 °C at the test and are dropped; no recorded climb is confirmed.
+    This is not the rejected "confirming by the gap" below: that read every
+    climb at 60 s (4 Dec 14:55:26 closes its gap within 60 s); this reads
+    only a climb set aside, at 120 s, and 14:55:26 began before its
+    overtake. **What reads a flame lit up to 3 min late** (traced): the
+    controller's flame proof of a switch-on (`_flame_after`: the flame's
+    `ts` within 300 s of the send, read at every step, so a confirmed flame
+    proves it within the verify wait of 300 s for a flame lit up to about
+    2 min after the send); the judges (first burn, S1 and S2 count from the
+    event's `ts`; no-flame at 10 min); the buffer judge (`relight_ts` =
+    `ts`); the controller's `_relight_return_c` for the buffer's early test
+    (a confirmed flame's `start_return_c`, the return two minutes into the
+    burn being warmer; ordinary flames unchanged, `hotwater_controller`);
+    the room-burn firing time for a join (`now - flame_on_ts`, true as
+    back-dated); the statistics (the burn opened at `ts` and integrated
+    over the pipes they kept, 600 s; its start booked to the day of its
+    flame, as for any back-dated start, up to 3 min instead of 2); the
+    pause points (cut at the start, as for any ignition). Tested in
+    `tests/test_relight_guard.py`. History, 2.28.0 to 2.28.2 (the fifth
+    review's G): a climb within 90 s of the last burn's peak was no
+    ignition once the return had overtaken the flow since that peak. When a call ends the zone valves shut and the pump's
     overrun through the bypass sloshes the loop: 5 Dec 18:20:13 (flow 56.75
     -> 59.4 -> 56.75, return 60.5 -> 54.9 -> 58.2, 2.69 °C/min) and 4 Dec
     17:49:14 (3.3 °C/min), both 50 s after the peak of a burn whose call
@@ -2962,9 +3033,10 @@ below come from the pipe recordings of 4-5 Dec 2026
     s. Rejected: confirming by the gap (4 Dec 14:55:26, a burn of the
     recording, closes its gap within 60 s as a slosh does; relights after a
     cut-out show gaps of 0.1-4 °C when seen), and a minimum peak or a
-    sustained rise (14:55:26 peaks at 46.3 °C). Not caught: a slosh after
-    a burn whose flow peaked more than 90 s before the call ended (a
-    plateau, as 5 Dec 20:06's), none recorded. The 4 Dec 12:16:48 hot-loop
+    sustained rise (14:55:26 peaks at 46.3 °C). Not caught then: a slosh
+    after a burn whose flow peaked more than 90 s before the call ended (a
+    plateau, as 5 Dec 20:06's; 6 Dec 12:47 came within 20 s of it): the
+    overtake anchor of 2.28.3 covers it. The 4 Dec 12:16:48 hot-loop
     "flame" (a pump start before any burn, in the recording's own burn
     list) is unchanged. On 4-5 Dec the observer now finds 56 burns (the 57
     of the recording but 12:21:38, inside the hot-loop start; the slosh at
@@ -2981,6 +3053,64 @@ below come from the pipe recordings of 4-5 Dec 2026
     return did not overtake was a cut-out (the 18:20 slosh at 59.4 °C, 4
     Dec 13:58 at 52.6 and 5 Dec 03:59 at 67.3, the last two ended by the
     call in the recording).
+  - **How the statistics book an ending** (2.28.3; `boiler.booked_ending`,
+    `BoilerStats.note_command`, `HotWaterManager._note_command`). The
+    observer's `ended_by` is unchanged, and it is what the run judges and
+    the buffer judge read (`_on_ended_by`: `call` → `CALL_ENDED`, `cut_out`
+    unflagged → S3; the buffer judge: `call` → `no_relight`, `cut_out` →
+    failed): control reads the pipes alone. The `ended_by` event now
+    carries `flame_out_ts` and `overtake_ts`, and the manager tells the
+    statistics (only them) the send time of every switch-on and hand-back
+    that may have landed (`ok` or `unknown`; `not sent` is not told), at
+    the call, under the lock. An ending of `call` whose first overtake came
+    after such a command sent at or after the flame-out was reported (`out
+    ≤ command < overtake`) is booked from the peak alone: `cut_out` at
+    `cutout_peak_c` or more, else not known (the valve our command moved
+    can make the return overtake the flow). An overtake seen at or before
+    the command is the call; a command sent before the flame-out was
+    reported (an S2, cap or room-call-ended stop while the flame burns:
+    the boiler stops because of it) leaves the call. Why the statistics
+    and not the observer, as first designed: (a) the judges read the
+    observer's label, and a different label can stop a run differently
+    (a buffer judge awaiting its relight's ending: `call` gives
+    `no_relight`, `cut_out` a failure and the 30-min lockout); (b) the
+    observer runs ahead of the steps (fed at report time; a step waits up
+    to 85 s for a command), so a note could arrive after the ending it
+    concerns, while the statistics take a step's events and the commands
+    in step order. Evidence, 6 Dec 2026: 11:42:23 a buffer attempt switched
+    the zone on at a room's flame-out report (on the readings the pads
+    inflated: peak 73.5; corrected from the raw sensor, 65.5 °C, no
+    cut-out and no fast flag) and the return overtook the flow 19 s later
+    (11:42:43): booked `call` live, now not known. The 14:24 ending the
+    brief cited was not this: the pipes showed no overtake after the S3
+    hand-back (the return at most level with the flow), and the observer
+    said `cut_out`; the statistics had settled it `unknown` first (below).
+    On the recorded days through the real manager (4-5 Dec with the old
+    windows, `cut_out` stop mode and Tado's own schedule; scratch
+    `r2283/rig_labels.py`) no note changes any label. Not covered: a
+    room's valve closing right after a cut-out (a room going heat → coast,
+    a Tado zone's own end) moves the pipes the same way and is still read
+    as the call: only Roomstat's own hot water commands are known.
+  - **An ending is waited for from the flame-out** (2.28.3,
+    `BurnRecord.out_ts`, `seen_out_ts`; `ended_by_wait_s` 180 → 240 s):
+    the statistics settled an ending as not known 180 s after the burn's
+    **peak**, but the observer gives it 120 s after the flame-out is
+    **seen**, 19-120 s after the peak, at the next report or minute. 6 Dec
+    2026 14:24: the 14:00 anchor's cut-out (peak 68.31 °C at 14:23:26, seen
+    14:24:35) was settled `unknown` at 14:26:34, 9 s before its `cut_out`
+    came (the last burn sensor read `unknown`, `cut_outs_today` stayed 4;
+    the node counted it). The same lost 4-5 Dec's 07:38:45, 08:52:09 and
+    09:34:32 (`call`), 13:00:23 (`cut_out`, the recording's own label) and
+    5 Dec 20:06:12 (`call`), and 6 Dec 09:01:29 live. Now counted from the
+    flame-out (a record saved before has none: its peak stands in), 240 s.
+    The statistics run on the observer's own times (each step's
+    `view.ts`, queued in observer order), so the ending, which rides in the
+    first observer call at or after the flame-out + 120 s, is booked at
+    the latest at the flame-out + 180 s with the 60-s tick, before any
+    later step could settle it; 240 s leaves 60 s over that for a late
+    tick. (A command delaying a step does not matter: the steps keep
+    their own times; the review's B3.) The
+    recorded days' cut-outs after 12:17 are 41, the recording's.
   - **The new stream** (0.6 °C steps, about 20 s apart; evening of 5 Dec,
     `tests/fixtures/pipes_2026_12_05_evening.json`, 17:15-20:53): 4 of 4
     burns and 2 of 2 cut-outs found, none invented (one before the slosh
@@ -3701,9 +3831,18 @@ below come from the pipe recordings of 4-5 Dec 2026
   restore-state extra data): `roomstat.hot_water_state` (version 1: the
   mode, vacation, the controller's state (the run, the full cycle pending,
   the lockout, the last reheat and stops, `vacation_armed`) and the activity
-  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 1,
-  `migrate_store`): the day's counters, long-term totals, the gas model's
-  readings and calibration, the overlay events and the savings. A reload
+  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 2
+  since 2.28.3, `migrate_store`): the day's counters, long-term totals, the
+  gas model's readings and calibration, the overlay events and the savings.
+  Minor 2 adds `judged` per overlay event (each saved event re-judged once
+  by `comparable`; one that cannot be compared gets the "Too short to
+  judge" verdict, the rest keep theirs word for word) and `out_ts` per burn
+  record (None in older saves). Not repaired: the counts already stored
+  (today's `cut_outs_today` and the long-term totals miss the 14:24
+  cut-out; the burn records of 6 Dec keep their `unknown` and `call`
+  until they age out after 7 days). A downgrade to 2.28.2 loads a minor-2
+  save (its migrate function passes it through; the extra keys are
+  ignored; the tally reads the verdict's words, which say "Too short"). A reload
   keeps both; see "State ownership" for when they are written, and "Malformed
   saved data" and "Deleting the entry" for what unreadable and deleted mean.
 - **The gas model** (`GasModelConfig`): power = clamp(0.78 kW/K x flow-return
@@ -3719,7 +3858,29 @@ below come from the pipe recordings of 4-5 Dec 2026
   last 5 stand-alone heat-ups within 0.5 °C of the deficit (at least 3),
   else the 5 Dec 06:00 living room (11 burns, 10 cut-outs, 27 min and 83
   min of no flame, 20 % condensing, 133 min). Verdicts: Overlay helped, No
-  better, Worse, Alone, Too short to judge. **Saving against the old Tado
+  better, Worse, Alone, Too short to judge. **A buffer attempt is compared
+  only when its baseline expects at least one cut-out in its call**
+  (2.28.3, `comparable`, `MIN_EXPECTED_CUT_OUTS` 1.0, on the scaled figure
+  as kept, to 0.1, besides `buffer_min_call_s`; `OverlayEvent.judged`,
+  saved; `overlay_tally` reads the flag, not the verdict's words): with
+  less, a call with no cut-out is what the room would have done alone and
+  "fewer" cannot show. With the reference that is 474 s of call. 6 Dec
+  2026 11:42: hot water joined the living room's 2.6-min call with the
+  room 0.01 °C under its target (the buffer attempt above, started on
+  inflated readings); 0 cut-outs against 0.3 read "Overlay helped" and
+  the dashboard said "joined 2 room heat-ups"; now `Too short to judge: 0
+  cut-outs in 3 min of call, 0.3 expected`, out of the tally (cut-outs
+  avoided 7.3 → 7.0, starts 6.3 → 7.0). The activity line says so ("…
+  so fewer could not show; not counted in the overlay's totals").
+  Considered: a call length alone (the 120 s was already there and did not
+  catch 156 s), a deficit near zero (a buffer attempt starts on a room's
+  cut-out while it calls, so its deficit is only the room's state; the
+  expected count already covers 11:42). Heat-ups are always compared: their
+  baseline is not scaled to the call, and their condensing share is a
+  result of its own. Of the five events stored by then only 11:42 changes;
+  the 06:00 heat-up keeps "Overlay helped: 3 cut-outs vs 10" (fixture
+  `tests/fixtures/overlay_events_2026_12_06.json`, rebuilt from the
+  sensor's attributes). **Saving against the old Tado
   schedule:** 2.5 - 1.1 kWh per window run, plus 0.275 (S1) or 0.5 kWh (S2)
   on those stops; the expected saving is 2-6.5 kWh a day (central 4).
 - **Entities** (four devices: Roomstat hot water, Roomstat boiler, Roomstat
@@ -3764,7 +3925,44 @@ below come from the pipe recordings of 4-5 Dec 2026
   the room's flame even if the hot water zone valve never opened (the
   delta review's dead valve: the morning's early run "efficient" at 06:28),
   which clears `no_flame` and counts for the 12-hour check: not changed in
-  2.28.1. `strings.json`'s
+  2.28.1. A room's valve closing right after a cut-out (a room going from
+  heat to coast, a Tado zone's own end) makes the return overtake the flow
+  as a call end does, and the burn is booked `call`: only Roomstat's own
+  hot water commands are known to the statistics (2.28.3).
+  **The relight guard runs from the overtake alone** (review of 2.28.3,
+  A1; kept, as on the node: a cap from the peak brings back the weakness
+  the re-anchor removed, a throttled ending puts the peak minutes before
+  the flame-out, 6 Dec 12:47). 2.28.2 held climbs that started before
+  peak + 90 s; 2.28.3 holds climbs from the overtake to overtake + 60 s;
+  the overtake came 30-119 s after the peak on the recordings (24
+  overtaken burns), so a climb that starts between max(peak + 90 s,
+  overtake) and overtake + 60 s was lit at once by 2.28.2 and is now lit
+  only by the confirmation, 140 s or more after its start (on the 20-s
+  stream), with its own start time; and a real burn in that window
+  shorter than about 2 minutes is not seen at all (no flame-on, flame-out
+  or cut-out flag: no S3, no buffer trigger at its cut-out). Exposure:
+  the boiler's anti-cycling wait puts a relight at peak + 130 s or later,
+  inside the window only when the overtake came more than about 70 s
+  after the peak, 4 of the 24 recorded overtakes (79.5, 80.5, 90.3,
+  118.9 s); no recorded relight is nearer than 80 s to its overtake. It
+  matters most for a hot water switch-on shortly after a room's call
+  ended (the boiler relights within a minute or so of the overtake).
+  Pinned by `TestKnownLimitAnOvertakeLateAfterThePeak` in
+  `tests/test_relight_guard.py` (the reviewer's reproducer: peak at t=800,
+  overtake at 900, relight from 930: 2.28.2 lit it at 970, 2.28.3 at 1070
+  with its own start; the 100-s burn not seen).
+  **Open, for a later release: the 60-s slope depends on the tick's
+  phase** (review B1; in 2.28.2 too, not changed in this release). The
+  slope compares the latest reading with the one held 60 s before;
+  whether that reference lands before a plunge, or on a slow climb, depends
+  on when the minute's tick falls against the reports. On the 6 Dec midday
+  span replayed at 60 tick phases: 11:44:03 (a climb from a plunge, 50.75
+  → 42.94 °C in 20 s) is seen at its start in 40 of 60 phases, otherwise
+  lit at 11:48:02, as live (4 min of burn lost); 15:51:30 (a slow climb,
+  +3 °C in 49 s) in 30 of 60, otherwise at 15:55:18; every other burn of
+  the four fixtures in all 60. A slope from the window's minimum, or over
+  reports only, would remove the dependence.
+  `strings.json`'s
   `add_gas_meter_reading` `force` text says a reading going backwards is
   also let through; the code lets only a jump through (a backwards reading is
   still refused): the text is wrong, the code is as designed.
@@ -3856,6 +4054,24 @@ below come from the pipe recordings of 4-5 Dec 2026
   (`pipes_2026_12_05_evening.json`, `expected_burns` from the replay
   report's truth table), the pump slosh after a call (and a flame-out seen
   while the flame burns on, lit again at once), the cut-out range.
+  2.28.3: `tests/test_relight_guard.py` (the six recorded sloshes held and
+  dropped, their timings from the overtake and the peak, C with a finer
+  slope, the four burns after the flash at their live times, guard off
+  against on, and on synthetic pipes the anchor, a climb before the
+  overtake, the confirmation and its edges, and what reads a flame lit
+  late), with `tests/fixtures/pipes_2026_12_06_midday.json` (every
+  recorded value of 6 Dec in three spans, 00:55-01:30, 11:10-11:30 and
+  11:42:13-16:15, the inflated 11:30-11:42 left out, the commands, the
+  sloshes, the live burns); `tests/test_booked_ending.py` (the rule, the
+  events' times, 14:24 replayed, the recorded days, the wait from the
+  flame-out, and through the real manager an S3 stop, an S2 stop, an
+  overtake before the command, a hand-back not sent, a buffer start at a
+  room's cut-out, a call ending of no command); `tests/test_overlay_verdicts.py`
+  (the rule and its edges, new events, the five stored events of 6 Dec
+  migrated, the tally and the sensors, and a Store payload shaped as
+  2.28.2's `to_store` wrote it). After the review: a tick never confirms,
+  reports alone do, the reviewer's `case_stagnant`, and the known limit of
+  a late overtake (`TestKnownLimitAnOvertakeLateAfterThePeak`).
 
 ## Brand assets
 
@@ -4040,7 +4256,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.2; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.3; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

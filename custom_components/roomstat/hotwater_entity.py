@@ -1150,6 +1150,7 @@ class HotWaterManager:
         delay = COMMAND_PACER.reserve(time.monotonic())
         if delay > 0:
             await asyncio.sleep(delay)
+        sent_ts = time.time()
         try:
             async with asyncio.timeout(HW_COMMAND_TIMEOUT_S):
                 await self.hass.services.async_call(domain, service, data, blocking=True)
@@ -1163,14 +1164,29 @@ class HotWaterManager:
             # never shows what was sent): the zone is asked and read.
             self.consecutive_command_failures = 0
             self._command_error_once(f"{domain}.{service}", text, err, unknown=True)
+            self._note_command(sent_ts)
             self._refresh_after_command(heater)
             self._optional("water heater state", self._sync_water_heater, time.time())
             return OUTCOME_UNKNOWN, text
+        self._note_command(sent_ts)
         self._refresh_after_command(heater)
         self.consecutive_command_failures = 0
         self._last_error = None
         self._optional("water heater state", self._sync_water_heater, time.time())
         return OUTCOME_OK, None
+
+    def _note_command(self, sent_ts: float) -> None:
+        """Tell the statistics a switch-on or hand-back went out at
+        ``sent_ts`` and may have landed (``ok`` or ``unknown``; a command
+        not sent changes nothing on the zone and is not told): the pipes
+        moving after it say nothing of how a burn already out had ended
+        (``boiler.booked_ending``).  Commands go out under the manager's
+        lock (a drain, a user's action, the watchdog unless the step loop
+        hangs), and the statistics take a step's events under it too, so
+        every ending booked after the command's step sees it; the booking
+        itself compares the times.  The observer and the controller are not
+        told: control reads the pipes alone."""
+        self._optional("statistics (command)", self.stats.note_command, sent_ts)
 
     def _refresh_after_command(self, heater: str) -> None:
         """Ask Home Assistant to refresh the zone ``COMMAND_REFRESH_DELAY_S``

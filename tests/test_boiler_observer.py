@@ -331,9 +331,11 @@ class TestAPumpSloshAfterACallIsNoFlame:
         assert len(ons) == 1 and ons[0].ts == T0 + 1050
 
     def test_a_real_relight_130_s_after_the_peak_is_lit_at_its_own_time(self):
-        # The upper side of the guard (90 s): the boiler's shortest recorded
-        # wait after a call is about 130 s, so a climb that starts that long
-        # after the peak is a flame, not the pump's overrun.
+        # The upper side of the guard: the boiler's shortest recorded wait
+        # after a call is about 130 s, so a climb that starts that long after
+        # the peak is a flame, not the pump's overrun.  Since 2.28.3 the guard
+        # (60 s) runs from the overtake (t=850): this climb begins 80 s after
+        # it, as the 6 Dec 11:44:03 relight did (test_relight_guard.py).
         obs = boiler.BurnerObserver(CFG)
         quiet = [(870, 56.0, 60.0), (890, 54.5, 59.0), (910, 53.0, 58.0), (930, 52.0, 57.0)]
         relight = [(950, 56.0, 57.0), (970, 60.0, 57.5), (990, 64.0, 58.0), (1010, 68.0, 58.5)]

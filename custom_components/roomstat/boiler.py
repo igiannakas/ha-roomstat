@@ -38,15 +38,46 @@ both return the events (:class:`BurnerEvent`) that came of it:
   recorded burns are timed), not the time the climb was seen, so it can lie
   up to two minutes before the call that returns it.  At start-up only,
   a burn already under way (gap 5 °C or more, flow 58 °C or more, flow not
-  falling 1.5 °C/min) is lit too, timed at the first report.  No climb
-  that starts within ``relight_guard_s`` (90 s) of the last burn's peak is
-  a flame once the return has overtaken the flow since that peak: the call
-  has ended, the zone valves are shut and the pump's overrun through the
-  bypass sloshes the loop (the flow climbs 2.7-3.3 °C/min with no flame, 50
-  s after the peak), and the boiler waits 2.2-6.1 min after a stop before
-  it lights again (the shortest recorded relight: 129 s after the peak).  A
-  flame keeps the flow above the return, so a flame-out seen while the flame
-  burns on is never followed by this wait: the next climb lights it again.
+  falling 1.5 °C/min) is lit too, timed at the first report.
+- The relight guard (2.28.3): a climb that starts at or after the first
+  reading, since the last burn's peak and while its ending was open, at
+  which the return was above the flow by ``call_end_overtake_c`` (the
+  overtake), and less than ``relight_guard_s`` (60 s) after it, is set
+  aside: the call has ended, the zone valves are shut and the pump's
+  overrun through the bypass sloshes the loop (the flow climbs 2.7-3.3
+  °C/min with no flame).  The six recorded sloshes (4 Dec 17:49, 5 Dec
+  18:20, 6 Dec 01:12, 11:20, 11:51, 12:47) began 0-20.4 s after the
+  overtake but 49.8-70.2 s after the peak (C, 12:47, 109 s after the
+  highest reading of a burn its valve throttled): the slosh follows the
+  valves, not the peak.  The nearest real relight after an overtaken burn
+  began 80 s after the overtake (6 Dec 11:44:03).  A climb that began before
+  the overtake is no overrun.  Until 2.28.3 the guard was 90 s from the
+  peak.  A climb set aside is lit after all, timed at its own start
+  (``confirmed``, with ``start_return_c``), when from ``relight_confirm_s``
+  (120 s) after it began the flow is still ``off_gap_c`` (3.0 °C) above the
+  return on two reports ``CONFIRM_SPACING_S`` (10 s) or more apart: a flame
+  keeps the flow above the return, and every recorded slosh had its gap at
+  -2.1 to +1.1 °C by then.  Only a report confirms (``feed``): the node
+  reads both sensors every 10 s, Roomstat knows only what was published, so
+  a value a tick re-reads is not a reading (review of 2.28.3, A2: silent
+  sensors after a slosh whose last report showed the gap open lit a
+  phantom flame from two ticks).  Any picture, a tick's included, with the
+  gap under 3.0 drops the climb, and a dropped climb is not set aside
+  again; an unusable reading decides nothing; a gap of ``stale_s`` forgets
+  it; an ordinary ignition (a later climb past the guard) lights instead
+  and forgets it.  While a climb is set aside nothing shows it
+  (``held_since`` only): the observer is not lit, the status is not firing.
+  Such a flame is reported 140-160 s after its start on the 20-s stream
+  (the first report at or after 120 s, then the next one), later when the
+  pipes report less often.  Known limit (review A1, kept as on the node):
+  the guard runs from the overtake alone, which came 30-119 s after the
+  peak on the recordings, so a climb starting between max(peak + 90 s,
+  overtake) and overtake + 60 s, which 2.28.2 lit at once, is now lit only
+  by the confirmation, and a real burn there shorter than about two
+  minutes is not seen at all (no flame-on, flame-out or cut-out flag).
+  A flame keeps the flow above the return, so a flame-out seen while the
+  flame burns on is never followed by the guard: the next climb lights it
+  again.
 - ``flame_out``: the gap closes (under 3 °C with the flow falling 1 °C/min,
   or under 1.5 °C with the flow not rising 0.5 °C/min), or fast: the flow
   peaked at 67.5 °C or more, the next report is 1.0 °C lower, and the gap is
@@ -58,7 +89,12 @@ both return the events (:class:`BurnerEvent`) that came of it:
   (``"call"``), or else, when the flow reached the cut-out range
   (``cutout_peak_c``, 67.5 °C), the boiler stopped itself (``"cut_out"``).
   ``None`` (not known) when neither, or when the sensors were unusable at
-  that moment: a cut-out is never a default.
+  that moment: a cut-out is never a default.  The event carries when the
+  flame-out was seen and the overtake (``flame_out_ts``, ``overtake_ts``):
+  the statistics book the ending with :func:`booked_ending`, which reads an
+  overtake that followed one of Roomstat's own hot water commands as no
+  sign of a call ending.  The observer itself knows nothing of commands,
+  and the run judges read its ``ended_by`` as it is.
 
 No early stop at a flow threshold: at 02:55:35 on 5 Dec the flow touched
 68.3 °C during a modulation step, ten minutes before the real cut-out (gap
@@ -74,7 +110,8 @@ good one comes.  A sample whose time is older than the last one is ignored.
 No report for ``stale_s`` (15 min, the heartbeat being 10) is a gap, as a
 restart is: a burn in progress is closed at the last good report, the slopes
 and the pause are forgotten, and the next report starts afresh.  The
-observer's state is not saved.
+observer's state is not saved: a restart forgets a climb set aside (the
+next report's start-up rule may light a burn under way, at that report).
 
 Status
 ------
@@ -129,6 +166,12 @@ PAUSE_MAX_S = 600.0
 PUMP_START_FALL_C_PER_MIN = -2.0
 PUMP_START_GUARD_S = 180.0
 
+# The confirmation of a climb the relight guard set aside reads the gap on two
+# reports at least this far apart: the node's two readings are 10 s apart,
+# and Home Assistant's two pipe sensors report within milliseconds of each
+# other, so reports closer than this are one reading (6 Dec 2026).
+CONFIRM_SPACING_S = 10.0
+
 # A pause shorter than this has no decay to fit (the reference fit needs
 # 90 s between the skipped start and the relight).
 DECAY_MIN_SPAN_S = 90.0
@@ -177,6 +220,13 @@ class BurnerEvent:
     flow's last fall and the time from the flame to it.  ``pause_s``: on
     flame_on, the time from the previous burn's peak to this flame (None
     for the first burn seen).
+    ``confirmed`` and ``start_return_c``: on flame_on, the climb was set
+    aside by the relight guard and lit by the confirmation, up to about three
+    minutes after it began (``ts`` is still its start); the return at that
+    start.  ``flame_out_ts`` and ``overtake_ts``: on ended_by, when the
+    flame-out was reported, and the first reading after the peak at which
+    the return was above the flow by ``call_end_overtake_c`` (None when it
+    never was): :func:`booked_ending` reads them.
     """
 
     ts: float
@@ -186,6 +236,10 @@ class BurnerEvent:
     peak_flow_c: float | None = None
     burn_s: float | None = None
     pause_s: float | None = None
+    confirmed: bool = False
+    start_return_c: float | None = None
+    flame_out_ts: float | None = None
+    overtake_ts: float | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +274,18 @@ class _Pending:
     peak_c: float
     burn_s: float
     overtaken: bool
+    overtake_ts: float | None = None
+
+
+@dataclass
+class _Held:
+    """A climb the relight guard set aside, waiting for its confirmation."""
+
+    start_ts: float
+    start_c: float
+    start_return_c: float | None
+    # The first picture at or after the test with the gap still open.
+    ok_ts: float | None = None
 
 
 class BurnerObserver:
@@ -246,6 +312,13 @@ class BurnerObserver:
         self._last_end_ts: float | None = None
         self._pending: _Pending | None = None
         self._out_overtaken = False
+        # The first reading after the last burn's peak with the return above
+        # the flow (while its ending was open): the relight guard's anchor.
+        self._overtake_ts: float | None = None
+        # A climb the relight guard set aside, and the start of the last one
+        # dropped (the same climb seen again is not set aside again).
+        self._held: _Held | None = None
+        self._dropped_start: float | None = None
         # The latest pause (in progress or the last one).
         self._pause: list[tuple[float, float]] = []
         self._pause_open = False
@@ -283,7 +356,7 @@ class BurnerObserver:
         self._closed = False
         self._record(ts, flow, ret)
         self._last_good_ts = ts
-        events += self._evaluate(now)
+        events += self._evaluate(now, fresh=True)
         return events
 
     def tick(self, now: float) -> list[BurnerEvent]:
@@ -298,7 +371,7 @@ class BurnerObserver:
         events = self._advance(now)
         self._now = now
         if self._usable_now():
-            events += self._evaluate(now)
+            events += self._evaluate(now, fresh=False)
         return events
 
     def view(self, now: float) -> ObserverView:
@@ -315,6 +388,13 @@ class BurnerObserver:
             last_flame_out_ts=self._last_out_ts,
             stale=stale,
         )
+
+    @property
+    def held_since(self) -> float | None:
+        """The start of a climb the relight guard has set aside and not yet
+        confirmed or dropped (None when there is none).  Nothing else shows
+        it: the observer is not lit meanwhile (``view``, ``status``)."""
+        return self._held.start_ts if self._held is not None else None
 
     def pause_points(self) -> list[tuple[float, float]]:
         """(ts, flow) readings of the latest pause, from the burn's peak.
@@ -383,7 +463,9 @@ class BurnerObserver:
     # The rules
     # ------------------------------------------------------------------
 
-    def _evaluate(self, now: float) -> list[BurnerEvent]:
+    def _evaluate(self, now: float, *, fresh: bool) -> list[BurnerEvent]:
+        """The rules on the latest values.  ``fresh``: a report came now
+        (``feed``); a tick only re-reads the values last reported."""
         cfg = self._cfg
         flow, ret = self._f[-1], self._r[-1]
         gap = flow - ret
@@ -410,6 +492,10 @@ class BurnerObserver:
             self._pause.append((self._t[-1], flow))
         if self._pending is not None:
             self._watch_overtake(self._t[-1], gap)
+        if self._held is not None:
+            events += self._check_held(now, gap, fresh=fresh)
+            if self._lit:
+                return events
         ignition = slope is not None and slope >= cfg.ignite_rate_c_per_min
         underway = (
             not self._has_state
@@ -423,29 +509,85 @@ class BurnerObserver:
         return events
 
     def _flame_on(self, now: float, *, ignition: bool) -> list[BurnerEvent]:
-        events: list[BurnerEvent] = []
         start_ts, start_c = self._t[-1], self._f[-1]
+        start_r: float | None = self._r[-1]
         if ignition:
             floor = max(now - 2.0 * self._cfg.slope_window_s,
                         self._last_end_ts if self._last_end_ts is not None else -math.inf)
-            best: tuple[float, float] | None = None
+            best: tuple[float, float, float] | None = None
             previous_f: float | None = None
-            for ts, f in zip(self._t, self._f, strict=True):
+            for ts, f, r in zip(self._t, self._f, self._r, strict=True):
                 # A run of equal readings is one report (the others are the
                 # return's); of equally low reports the latest is the start.
                 if ts < floor:
                     continue
                 if f != previous_f and (best is None or f <= best[1]):
-                    best = (ts, f)
+                    best = (ts, f, r)
                 previous_f = f
             if best is not None:
-                start_ts, start_c = best
-            if (self._out_overtaken and self._last_end_ts is not None
-                    and start_ts - self._last_end_ts < self._cfg.relight_guard_s):
-                # The call ended (the return overtook the flow) and the boiler
-                # waits 2.2-6.1 min after a stop: the pump's overrun sloshing
-                # the loop, not a flame.  Nothing changes.
-                return events
+                start_ts, start_c, start_r = best
+            if self._slosh(start_ts):
+                # The call ended (the return overtook the flow): the zone
+                # valves are shut and the pump's overrun sloshes the loop, no
+                # flame.  Set the climb aside for the confirmation; nothing
+                # else changes.
+                self._hold(start_ts, start_c, start_r)
+                return []
+        return self._light(start_ts, start_c, ignition=ignition)
+
+    def _slosh(self, start_ts: float) -> bool:
+        """A climb starting at ``start_ts`` is the pump's overrun after a call
+        ended: the last burn was overtaken (its return rose above its flow
+        while its ending was open), the climb began at or after the first
+        reading that showed it, and less than ``relight_guard_s`` after."""
+        overtake = self._overtake_ts
+        return (self._out_overtaken and overtake is not None
+                and overtake <= start_ts < overtake + self._cfg.relight_guard_s)
+
+    def _hold(self, start_ts: float, start_c: float, start_r: float | None) -> None:
+        """Set a climb aside for the confirmation.  The same climb seen again
+        keeps its clock, and one already dropped is not set aside again."""
+        if self._cfg.relight_confirm_s <= 0:
+            return
+        held = self._held
+        if held is not None and held.start_ts == start_ts:
+            return
+        if self._dropped_start == start_ts:
+            return
+        self._held = _Held(start_ts=start_ts, start_c=start_c, start_return_c=start_r)
+
+    def _check_held(self, now: float, gap: float, *, fresh: bool) -> list[BurnerEvent]:
+        """The confirmation of a climb the relight guard set aside: from
+        ``relight_confirm_s`` after it began, the gap is still at least
+        ``off_gap_c`` on two reports ``CONFIRM_SPACING_S`` or more apart (a
+        flame keeps the flow above the return; every recorded slosh has
+        closed its gap by then).  Only a report (``fresh``) confirms: the
+        node reads both sensors every 10 s, Roomstat knows only what was
+        published, so a value a tick re-reads is not a reading (review of
+        2.28.3, A2: a slosh followed by silent sensors whose last report
+        showed the gap open would otherwise be lit by two ticks).  Any
+        picture with the gap under it, a tick's included, drops the climb:
+        the latest values then show no flame."""
+        held = self._held
+        assert held is not None  # callers check
+        if now - held.start_ts < self._cfg.relight_confirm_s:
+            return []
+        if gap < self._cfg.off_gap_c:
+            self._dropped_start = held.start_ts
+            self._held = None
+            return []
+        if not fresh:
+            return []
+        if held.ok_ts is None:
+            held.ok_ts = now
+            return []
+        if now - held.ok_ts < CONFIRM_SPACING_S:
+            return []
+        return self._light(held.start_ts, held.start_c, ignition=True, held=held)
+
+    def _light(self, start_ts: float, start_c: float, *, ignition: bool,
+               held: _Held | None = None) -> list[BurnerEvent]:
+        events: list[BurnerEvent] = []
         if self._pending is not None:
             events.append(self._resolve(ended_by_known=True))
         pause_s = (None if self._last_end_ts is None or not ignition
@@ -453,13 +595,22 @@ class BurnerObserver:
         self._lit = True
         self._on_ts = start_ts
         self._burn = [(start_ts, start_c)]
-        if self._t[-1] > start_ts and self._f[-1] != start_c:
+        if held is not None:
+            # Lit up to minutes after it began: the flow since then, for the
+            # burn's peak.
+            for ts, f in zip(self._t, self._f, strict=True):
+                if ts > start_ts and self._burn_changed(f):
+                    self._burn.append((ts, f))
+        elif self._t[-1] > start_ts and self._f[-1] != start_c:
             self._burn.append((self._t[-1], self._f[-1]))
         if self._pause_open:
             self._pause = [p for p in self._pause if p[0] <= start_ts]
             self._pause_open = False
-        events.append(BurnerEvent(ts=start_ts, kind=BurnerEventKind.FLAME_ON,
-                                  pause_s=pause_s))
+        self._held = None
+        events.append(BurnerEvent(
+            ts=start_ts, kind=BurnerEventKind.FLAME_ON, pause_s=pause_s,
+            confirmed=held is not None,
+            start_return_c=held.start_return_c if held is not None else None))
         return events
 
     def _flame_out(self, now: float, *, likely_cut_out: bool) -> BurnerEvent:
@@ -471,14 +622,15 @@ class BurnerObserver:
         self._last_end_ts = peak_ts
         self._pause = [(peak_ts, peak_c)] + [(t, f) for t, f in self._burn if t > peak_ts]
         self._pause_open = True
-        overtaken = any(
-            r - f >= self._cfg.call_end_overtake_c
-            for t, f, r in zip(self._t, self._f, self._r, strict=True) if t >= peak_ts
-        )
+        overtake_ts = next(
+            (t for t, f, r in zip(self._t, self._f, self._r, strict=True)
+             if t >= peak_ts and r - f >= self._cfg.call_end_overtake_c), None)
+        overtaken = overtake_ts is not None
         self._pending = _Pending(
             out_ts=now, due_ts=now + self._cfg.call_end_window_s, peak_ts=peak_ts,
-            peak_c=peak_c, burn_s=burn_s, overtaken=overtaken)
+            peak_c=peak_c, burn_s=burn_s, overtaken=overtaken, overtake_ts=overtake_ts)
         self._out_overtaken = overtaken
+        self._overtake_ts = overtake_ts
         return BurnerEvent(ts=now, kind=BurnerEventKind.FLAME_OUT,
                            likely_cut_out=likely_cut_out, peak_flow_c=peak_c,
                            burn_s=burn_s)
@@ -495,6 +647,9 @@ class BurnerObserver:
         pending = self._pending
         if (pending is not None and ts >= pending.peak_ts
                 and gap <= -self._cfg.call_end_overtake_c):
+            if pending.overtake_ts is None:
+                pending.overtake_ts = ts
+                self._overtake_ts = ts
             pending.overtaken = True
             self._out_overtaken = True
 
@@ -512,7 +667,8 @@ class BurnerObserver:
             ended_by = ENDED_BY_CUT_OUT
         return BurnerEvent(ts=pending.due_ts, kind=BurnerEventKind.ENDED_BY,
                            ended_by=ended_by, peak_flow_c=pending.peak_c,
-                           burn_s=pending.burn_s)
+                           burn_s=pending.burn_s, flame_out_ts=pending.out_ts,
+                           overtake_ts=pending.overtake_ts if ended_by_known else None)
 
     def _advance(self, now: float) -> list[BurnerEvent]:
         """What time alone does: a pending ending falls due, a gap closes a burn."""
@@ -543,6 +699,8 @@ class BurnerObserver:
             self._pause = [(peak_ts, peak_c)]
         if self._pending is not None:
             events.append(self._resolve(ended_by_known=False))
+        # A climb set aside is forgotten with the slopes (the node's stale rule).
+        self._held = None
         self._pause_open = False
         self._has_state = False
         self._closed = True
@@ -652,6 +810,40 @@ def loop_decay_estimate(points: list[tuple[float, float]],
     if not cfg.plausible_min_c <= tc <= cfg.plausible_max_c:
         return None
     return tc + cfg.decay_offset_c
+
+
+def booked_ending(event: BurnerEvent, command_ts: list[float] | tuple[float, ...],
+                  cfg: BoilerObserverConfig) -> str | None:
+    """How a burn's ending (an ``ended_by`` event) is booked, given the
+    times of Roomstat's own hot water commands that may have landed (a
+    switch-on or a hand-back sent, its outcome ok or unknown).
+
+    The observer says ``"call"`` when the return overtook the flow after the
+    peak: the zone valves shut and the pump overran through the bypass.  When
+    Roomstat itself switched the hot water zone on or handed it back after the
+    flame-out was reported and before that overtake, the pipes moved because
+    of the command (a valve opening or shutting), so the overtake says
+    nothing of how the burn ended: the ending is then read from the peak
+    alone, a cut-out when the flow reached ``cutout_peak_c``, else not known
+    (None).  An overtake seen at or before the command still means the call
+    ended, and a command sent before the flame-out was reported (a run ended
+    at the efficient point, then the boiler stopped because of it) leaves
+    the call.  Every other ending is the observer's.
+
+    The observer's own ``ended_by`` is unchanged: the run judges read it
+    (fix of 6 Dec 2026, no control change; see CLAUDE.md).
+    """
+    if event.ended_by != ENDED_BY_CALL:
+        return event.ended_by
+    out_ts, overtake_ts = event.flame_out_ts, event.overtake_ts
+    if out_ts is None or overtake_ts is None:
+        return event.ended_by
+    if any(_finite(ts) and out_ts <= ts < overtake_ts for ts in command_ts):
+        peak = event.peak_flow_c
+        if peak is not None and peak >= cfg.cutout_peak_c:
+            return ENDED_BY_CUT_OUT
+        return None
+    return ENDED_BY_CALL
 
 
 def minimum_output(flow_c: float, return_c: float, setting_c: float,

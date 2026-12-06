@@ -1045,17 +1045,32 @@ class BoilerObserverConfig:
         pump overran through the bypass, so the call ended.  Otherwise, for
         a flow that reached ``cutout_peak_c``, the boiler stopped itself (a
         cut-out); below it the ending is not known.
-    relight_guard_s: a climb that starts within this long of the last
-        burn's peak is no flame once the return has overtaken the flow since
-        that peak (the call ended).  The pump's overrun then sloshes the
-        loop: 5 Dec 18:20:13 and 4 Dec 17:49:14, both 50 s after the peak of
-        a burn whose call ended, the flow climbed 2.7 and 3.3 °C/min with no
-        flame (the gap never past 5.6 °C, closed again within 100 s).  The
-        boiler waits 2.2-6.1 min after a stop (its manual); the shortest
-        recorded relight started 129 s after the previous peak (5 Dec
-        07:11:55), so 90 s leaves 40 s either side.  A flame keeps the flow
-        above the return, so a flame-out seen while the flame burns on is
-        never followed by the wait.
+    relight_guard_s: a climb that starts at or after the first reading
+        with the return above the flow by ``call_end_overtake_c`` (since the
+        last burn's peak, while its ending was open: the overtake), and less
+        than this long after it, is set aside as no flame: the call ended,
+        the zone valves shut and the pump's overrun sloshes the loop (the
+        flow climbs 2.7-3.3 °C/min with no flame and the pipes come together
+        again).  2.28.3: 60 s from the overtake (until then 90 s from the
+        peak).  Measured on 20-s data, the six recorded sloshes (4 Dec
+        17:49:14, 5 Dec 18:20:13, 6 Dec 01:12:43, 11:20:03, 11:51:01,
+        12:47:42) began 0, 0, 0, 20.3, 20.4 and 19.4 s after the overtake,
+        but 49.8-70.2 s after the peak (12:47:42 109 s after the burn's
+        highest reading: its valve throttled the burn down before the call
+        ended); the nearest real relight after an overtaken burn began 80 s
+        after it (6 Dec 11:44:03, a hot water burn; the others 416 s or
+        more), so 60 s leaves 39.6 s over the sloshes and 20 s under that
+        relight.  A climb that began before the overtake is no overrun.
+    relight_confirm_s: a climb the guard set aside is lit after all, at its
+        own start, when from this long after it began the flow is still
+        ``off_gap_c`` above the return on two reports 10 s or more apart
+        (``boiler.CONFIRM_SPACING_S``; a tick re-reads held values and
+        never confirms, but drops it when they show the gap under the
+        line).  On the 20-s stream that is 140-160 s after the start.  The
+        recorded sloshes read -2.1 to +1.1 °C at that test, real burns 4.1 or
+        more (the node's 74 burns of 4-6 Dec; one at 0.0, 5 Dec 04:01:50).
+        The node's rule (``boiler_relight_confirm_s``, 6 Dec 2026).  0: no
+        confirmation (the guard alone).
     stale_s / plausible_min_c / plausible_max_c: the pipes are not read
         when no report has come for ``stale_s`` (the heartbeat is 10
         minutes), or a value is outside the plausible range.
@@ -1085,7 +1100,8 @@ class BoilerObserverConfig:
     underway_fall_c_per_min: float = -1.5
     call_end_overtake_c: float = 1.5
     call_end_window_s: float = 120.0
-    relight_guard_s: float = 90.0
+    relight_guard_s: float = 60.0
+    relight_confirm_s: float = 120.0
     stale_s: float = 900.0
     plausible_min_c: float = 5.0
     plausible_max_c: float = 95.0
@@ -1368,8 +1384,16 @@ class BoilerStatsConfig:
     the event (the flame comes about a minute after the call, and the first
     flame is back-dated) and before the event's end; the event is overlaid
     when hot water was on for ``overlay_min_hot_water_s`` (5 min) of it;
-    ``ended_by_wait_s``: a burn's ending is known 120 s after its peak, an
-    event waits this long for it.  The baseline is the median of the room's
+    ``ended_by_wait_s``: a burn's ending comes 120 s after its flame-out is
+    seen, at the first report or minute after that; a burn and an event wait
+    this long from the flame-out for it, then call it not known.  The
+    statistics run on the observer's own times (each step's ``view.ts``,
+    queued in observer order), so the ending is booked at the latest at the
+    flame-out + 180 s with the 60-s tick, before any later step could settle
+    it; 240 s leaves 60 s over that for a tick that comes late (2.28.3;
+    until then 180 s counted from the peak, and the 14:00 run's
+    cut-out of 6 Dec 2026, seen 69 s after its peak, was settled as not
+    known 9 s before its ending came).  The baseline is the median of the room's
     last ``baseline_events`` stand-alone heat-ups whose starting deficit
     was within ``baseline_deficit_tol_c`` of this one, needing
     ``baseline_min_events`` of them, else the 5 Dec 2026 06:00 living room
@@ -1406,7 +1430,7 @@ class BoilerStatsConfig:
     max_step_s: float = 900.0
     degree_day_base_c: float = 15.5
     burn_lead_s: float = 120.0
-    ended_by_wait_s: float = 180.0
+    ended_by_wait_s: float = 240.0
     overlay_min_hot_water_s: float = 300.0
     baseline_events: int = 5
     baseline_min_events: int = 3

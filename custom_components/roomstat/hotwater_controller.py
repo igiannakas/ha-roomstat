@@ -1154,9 +1154,14 @@ class HotWaterController:
             lines.append("Hot water: the pipe sensors report again")
         # The return where a room's own burn lit, for a buffer attempt's early test.
         for event in inp.events:
-            if event.kind is BurnerEventKind.FLAME_ON and view.return_c is not None:
-                if self._run is None or self._run.observe_only:
-                    self._relight_return_c = view.return_c
+            if event.kind is not BurnerEventKind.FLAME_ON:
+                continue
+            # A relight the observer confirmed is seen two minutes or more
+            # after it began, with the return already warmed by it: the
+            # return at its start is the one an ordinary relight is read at.
+            ret = event.start_return_c if event.confirmed else view.return_c
+            if ret is not None and (self._run is None or self._run.observe_only):
+                self._relight_return_c = ret
         if inp.someone_home is True:
             self._arrival_done = False
         if self._mode_off or self._vacation:

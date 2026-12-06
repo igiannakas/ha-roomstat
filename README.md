@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.2-blue)
+![Version](https://img.shields.io/badge/version-2.28.3-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -762,7 +762,9 @@ and **Roomstat hot water** devices):
   hot water, against the room's last five alone: `Overlay helped: 3 cut-outs
   vs 10, condensing 45 % vs 20 %`, `No better` or `Worse`. A room with fewer
   than three heat-ups of its own is compared with the living room's on 5 Dec
-  2026 (11 burns, 10 cut-outs, 20 % condensing). A running tally counts the
+  2026 (11 burns, 10 cut-outs, 20 % condensing). A buffer attempt whose call
+  is too short to expect even one cut-out reads `Too short to judge` and is
+  left out of the tally. A running tally counts the
   cut-outs and starts avoided and estimates the kWh.
 - **Recorder load.** The day's counters change only when a burn has ended
   (not on every pipe report), and the water heater's fast-moving attributes

@@ -868,12 +868,12 @@ class TestMidnight:
         # 56: the pump slosh of 4 Dec 17:49:14, 50 s after a call ended, is no burn
         # (``relight_guard_s``; it was counted, 57, until 2.28.0's fifth review).
         assert four.starts + five.starts == len(stats.records()) == 56
-        # The recording's 41 cut-outs after 12:17, but 5 Dec 13:00 (ended by the Tado call at
-        # 68.4 °C; its ending is not known here).  A cut-out needs the flow at 67.5 °C: the
+        # The recording's 41 cut-outs after 12:17.  A cut-out needs the flow at 67.5 °C: the
         # slosh at 17:49 (56.6 °C) and the 03:59 burn the call ended (67.3 °C) are no longer
-        # counted as cut-outs.
+        # counted as cut-outs.  Until 2.28.3, 40: 5 Dec 13:00's cut-out (seen 80 s after its
+        # peak) was settled as not known before its ending came (the wait ran from the peak).
         assert four.cut_outs + five.cut_outs == sum(
-            1 for r in stats.records() if r.ended_by == "cut_out") == 40
+            1 for r in stats.records() if r.ended_by == "cut_out") == 41
         assert stats.days() == ["2026-12-04", "2026-12-05"]
 
     def test_the_week_of_the_recording_is_the_two_days(self):
@@ -1805,7 +1805,7 @@ class TestMigration:
 
     def test_the_current_version(self):
         assert (S.STORE_KEY, S.STORE_VERSION, S.STORE_MINOR_VERSION) == \
-            ("roomstat.boiler_stats", 1, 1)
+            ("roomstat.boiler_stats", 1, 2)
 
     def test_1_0_gains_the_saving_fields(self):
         data = S.migrate_store(1, 0, self.v10())
