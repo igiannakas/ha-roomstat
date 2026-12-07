@@ -2974,6 +2974,52 @@ below come from the pipe recordings of 4-5 Dec 2026
     keeping the peak (the six spread 50-109 s, where relights begin at
     129-150 s from the peak); the node's 110 s on the overtake (it would
     hold the 80-s relight and rest it on the confirmation).
+    **One reading is two reports** (2.28.4, `READING_PAIR_S` 1.0 s in
+    `_slosh`; owner's report via the coordinator, 7 Dec 2026: Roomstat
+    showed "firing" for 38 s with no flame, the node nothing). The node
+    publishes each reading as two reports, flow then return, 4-25 ms
+    apart (all 1,582 pairs, 6 Dec 16:15 - 7 Dec 19:25; the return always
+    second), and two readings of one pipe come at least 8.2 s apart. The
+    overtake is dated at the report that showed it, the climb's start at
+    its lowest flow report, and 2.28.3 compared the two as times. When the
+    return's report shows the overtake, the climb that starts on that
+    reading starts some milliseconds *before* it, so it was no slosh and
+    the ordinary rule lit it. 6 Dec 20:25:59: burn peak 62.625 at 20:25:19,
+    the flow report at .345 (54.31, the climb's low; return still 52.94),
+    the return report at .357 (58.31: the overtake, 12 ms later); the
+    manager's tick at 20:27:00.962 lit it, flame-out 20:27:38 (2.28.2's 90
+    s from the peak would have held it). Now a start up to 1.0 s before the
+    overtake is on its reading: 40 times the widest pair, an eighth of the
+    nearest two readings. Not `CONFIRM_SPACING_S` (10 s): live readings
+    come 8.2-9.6 s apart at times, so 10 s would take a climb that began a
+    reading before the overtake for a slosh. A guard of 0 stays no guard
+    (`relight_guard_s > 0` now said: with the tolerance a 0-s guard would
+    have held the 1-s band). **What 2.28.3's "0 s" really was:** of the
+    three sloshes that start on the overtake's reading, 5 Dec 18:20:13 and
+    6 Dec 01:12:43 were overtaken on the flow's report (held whatever the
+    pairing); 4 Dec 17:49:14 was overtaken on the return's (flow 53.62
+    against the return's 52.92, then 57.78), and was held only because that
+    recording (the old sensors, rebuilt) gives both reports one timestamp:
+    on the node's stream it would have been lit. Replayed old (da0c968)
+    against new, every report as it came, ticks at 20 phases (scratch
+    `r2284/replay.py`): the four fixtures identical; the history from 6
+    Dec 16:15 three sloshes overtaken on the return's report, all set
+    aside and dropped now: 6 Dec 18:08:02 (lit at 6 of 20 phases, not
+    live), 20:25:59 (7 of 20, live at 20:27:00) and 7 Dec 11:09:34 (20 of
+    20, live at 11:10:34, flame-out 11:11:13). Nothing else moves but the
+    `pause_s` of the burn after each (6 Dec 18:37:19, 20:41:43, 7 Dec
+    12:29:16, now from the real previous peak) and the time the previous
+    burn's `ended_by` is given (its due time, not the phantom's flame).
+    The live statistics booked the two live phantoms as burns (each with a
+    flame-out and an ending not known): not repaired (see "Persistence").
+    `booked_ending`'s `out <= command < overtake` reads the same report
+    times and is left: a command between a reading's two reports would
+    have to fall in those milliseconds, and no valve a command moves shows
+    in the pipes that fast. The confirmation's two pictures already take
+    reports under 10 s apart as one reading. Tests:
+    `TestTheOvertakeOnTheReturnsReport` (`tests/test_relight_guard.py`,
+    `tests/fixtures/pipes_2026_12_06_07_pairs.json`: every recorded value
+    around the three, in three spans).
     **The confirmation** (`relight_confirm_s` 120 s, `_check_held`; the
     node's `boiler_relight_confirm_s`): a climb set aside is lit after
     all, timed at its own start (`BurnerEvent.confirmed`, `start_return_c`,
@@ -3840,7 +3886,11 @@ below come from the pipe recordings of 4-5 Dec 2026
   record (None in older saves). Not repaired: the counts already stored
   (today's `cut_outs_today` and the long-term totals miss the 14:24
   cut-out; the burn records of 6 Dec keep their `unknown` and `call`
-  until they age out after 7 days). A downgrade to 2.28.2 loads a minor-2
+  until they age out after 7 days), nor (2.28.4) the two phantom burns
+  2.28.3 lit on pump sloshes, 6 Dec 20:27:00 and 7 Dec 11:10:34 (in those
+  days' burn counts, burner minutes and gas, and the long-term totals; the
+  burn records keep them, with an ending not known, until they age out;
+  no store change). A downgrade to 2.28.2 loads a minor-2
   save (its migrate function passes it through; the extra keys are
   ignored; the tally reads the verdict's words, which say "Too short"). A reload
   keeps both; see "State ownership" for when they are written, and "Malformed
@@ -3933,7 +3983,8 @@ below come from the pipe recordings of 4-5 Dec 2026
   A1; kept, as on the node: a cap from the peak brings back the weakness
   the re-anchor removed, a throttled ending puts the peak minutes before
   the flame-out, 6 Dec 12:47). 2.28.2 held climbs that started before
-  peak + 90 s; 2.28.3 holds climbs from the overtake to overtake + 60 s;
+  peak + 90 s; 2.28.3 holds climbs from the overtake to overtake + 60 s
+  (from 1 s before it since 2.28.4, the overtake's own reading);
   the overtake came 30-119 s after the peak on the recordings (24
   overtaken burns), so a climb that starts between max(peak + 90 s,
   overtake) and overtake + 60 s was lit at once by 2.28.2 and is now lit
@@ -4062,7 +4113,13 @@ below come from the pipe recordings of 4-5 Dec 2026
   late), with `tests/fixtures/pipes_2026_12_06_midday.json` (every
   recorded value of 6 Dec in three spans, 00:55-01:30, 11:10-11:30 and
   11:42:13-16:15, the inflated 11:30-11:42 left out, the commands, the
-  sloshes, the live burns); `tests/test_booked_ending.py` (the rule, the
+  sloshes, the live burns), and since 2.28.4 `TestTheOvertakeOnTheReturnsReport`
+  with `tests/fixtures/pipes_2026_12_06_07_pairs.json` (the three sloshes
+  overtaken on the return's report, set aside and dropped at nine tick
+  phases, the live phantoms' phase among them; a climb from the flow
+  report of the overtake's reading on synthetic pipes, a return report
+  1.5 s or more later as another reading, the before-the-overtake case on
+  paired reports); `tests/test_booked_ending.py` (the rule, the
   events' times, 14:24 replayed, the recorded days, the wait from the
   flame-out, and through the real manager an S3 stop, an S2 stop, an
   overtake before the command, a hand-back not sent, a buffer start at a
@@ -4256,7 +4313,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.3; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.4; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

@@ -51,7 +51,11 @@ both return the events (:class:`BurnerEvent`) that came of it:
   highest reading of a burn its valve throttled): the slosh follows the
   valves, not the peak.  The nearest real relight after an overtaken burn
   began 80 s after the overtake (6 Dec 11:44:03).  A climb that began before
-  the overtake is no overrun.  Until 2.28.3 the guard was 90 s from the
+  the overtake is no overrun.  A reading is two reports, flow then return,
+  milliseconds apart: a climb that starts on the flow's report of the
+  reading whose return report shows the overtake starts on the overtake's
+  reading (``READING_PAIR_S``, 2.28.4; 2.28.3 compared the report times and
+  lit 6 Dec 20:25:59 and 7 Dec 11:09:34, both sloshes).  Until 2.28.3 the guard was 90 s from the
   peak.  A climb set aside is lit after all, timed at its own start
   (``confirmed``, with ``start_return_c``), when from ``relight_confirm_s``
   (120 s) after it began the flow is still ``off_gap_c`` (3.0 °C) above the
@@ -171,6 +175,14 @@ PUMP_START_GUARD_S = 180.0
 # and Home Assistant's two pipe sensors report within milliseconds of each
 # other, so reports closer than this are one reading (6 Dec 2026).
 CONFIRM_SPACING_S = 10.0
+
+# One sensor reading of the two pipes reaches Home Assistant as two reports,
+# flow then return, milliseconds apart: 4-25 ms on all 1,582 pairs of the
+# sensor node, 6 Dec 16:15 - 7 Dec 19:25 2026 (the return always second),
+# while two readings of one pipe are at least 8.2 s apart.  The relight guard
+# takes a climb starting this little before the overtake as starting on the
+# overtake's own reading (2.28.4; 6 Dec 20:25:59, below).
+READING_PAIR_S = 1.0
 
 # A pause shorter than this has no decay to fit (the reference fit needs
 # 90 s between the skipped start and the relight).
@@ -539,10 +551,18 @@ class BurnerObserver:
         """A climb starting at ``start_ts`` is the pump's overrun after a call
         ended: the last burn was overtaken (its return rose above its flow
         while its ending was open), the climb began at or after the first
-        reading that showed it, and less than ``relight_guard_s`` after."""
+        reading that showed it, and less than ``relight_guard_s`` after.
+
+        The overtake is dated at the report that showed it, the climb's start
+        at its lowest flow report; when the return's report of that same
+        reading showed the overtake, it came milliseconds after the flow's,
+        so a start up to ``READING_PAIR_S`` before the overtake is on its
+        reading (2.28.4).  A guard of 0 is no guard."""
         overtake = self._overtake_ts
-        return (self._out_overtaken and overtake is not None
-                and overtake <= start_ts < overtake + self._cfg.relight_guard_s)
+        return (self._cfg.relight_guard_s > 0
+                and self._out_overtaken and overtake is not None
+                and overtake - READING_PAIR_S <= start_ts
+                < overtake + self._cfg.relight_guard_s)
 
     def _hold(self, start_ts: float, start_c: float, start_r: float | None) -> None:
         """Set a climb aside for the confirmation.  The same climb seen again

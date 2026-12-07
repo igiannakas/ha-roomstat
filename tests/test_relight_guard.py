@@ -297,6 +297,169 @@ class TestTheAnchor:
         assert ons[0].ts - (T0 + 850) == CFG.relight_guard_s
 
 
+# ---------------------------------------------------------------------------
+# One reading, two reports (2.28.4)
+# ---------------------------------------------------------------------------
+
+PAIRS = "pipes_2026_12_06_07_pairs.json"
+# The manager's tick phase when 2.28.3 lit 6 Dec 20:25:59 at its 20:27:00.962
+# tick.  7 Dec 11:09:34 was lit at every phase, at the 11:10:34.48 flow
+# report (the status went firing at 11:10:34.487).
+LIVE_PHASE = 0.962
+
+
+def replay_at(name, phase, cfg=CFG):
+    """Each span of a fixture fed report by report, ticks every 60 s at
+    ``phase`` past the minute; per span the events (seen at, event) and
+    every climb set aside with what became of it."""
+    data = json.loads((FIXTURES / name).read_text())
+    spans = []
+    for start, end in data["spans"]:
+        rows = sorted([(t, "f", v) for t, v in data["flow"] if start <= t < end]
+                      + [(t, "r", v) for t, v in data["return"] if start <= t < end])
+        obs = boiler.BurnerObserver(cfg)
+        flow = ret = None
+        tick = (rows[0][0] // 60 + 1) * 60 + phase
+        events, held = [], []
+
+        def take(now, new, obs=obs, events=events, held=held):
+            events.extend((now, e) for e in new)
+            since = obs.held_since
+            if since is not None and (not held or held[-1]["start"] != since):
+                held.append({"start": since, "overtake": obs._overtake_ts, "end": None})
+            elif since is None and held and held[-1]["end"] is None:
+                lit = any(e.kind is KIND.FLAME_ON for e in new)
+                held[-1]["end"] = "lit" if lit else "dropped"
+
+        for ts, kind, value in rows:
+            while tick <= ts:
+                take(tick, obs.tick(tick))
+                tick += 60
+            if kind == "f":
+                flow = value
+            else:
+                ret = value
+            take(ts, obs.feed(boiler.PipeSample(ts, flow, ret)))
+        for _ in range(8):
+            take(tick, obs.tick(tick))
+            tick += 60
+        spans.append((events, held))
+    return data, spans
+
+
+class TestTheOvertakeOnTheReturnsReport:
+    """6 Dec 2026 20:25:59: the flow's report of the reading that showed the
+    overtake came 12 ms before the return's.  The climb's start is the flow
+    report, the overtake the return report, and 2.28.3 compared them as
+    times: 12 ms before the overtake, no slosh, and the manager's tick at
+    20:27:00.962 lit it (38 s of "firing", no flame).  Also 6 Dec 18:08:02
+    (lit at a third of the tick phases, not live) and 7 Dec 11:09:34 (lit at
+    every phase, live at the 11:10:34.48 report)."""
+
+    def test_the_constant_is_far_from_both_measured_spacings(self):
+        # One reading's two reports: 4-25 ms (1,582 pairs, 6-7 Dec); two
+        # readings of one pipe: 8.2 s or more.
+        assert boiler.READING_PAIR_S == 1.0
+        assert 0.025 * 10 < boiler.READING_PAIR_S < 8.2 / 4
+
+    def test_the_fixtures_sloshes_start_on_the_overtakes_flow_report(self):
+        data = json.loads((FIXTURES / PAIRS).read_text())
+        for slosh in data["sloshes"]:
+            gap = slosh["overtake"] - slosh["climb"]
+            assert 0.004 <= gap <= 0.025, slosh["label"]
+            flows = {t for t, _ in data["flow"]}
+            rets = {t for t, _ in data["return"]}
+            assert slosh["climb"] in flows and slosh["overtake"] in rets
+
+    @pytest.mark.parametrize("phase", [LIVE_PHASE, 0.0, 7.5, 15.0, 22.5, 30.0, 34.5, 45.0, 52.5])
+    def test_each_slosh_is_set_aside_and_dropped_at_any_tick_phase(self, phase):
+        data, spans = replay_at(PAIRS, phase)
+        for slosh, (events, held) in zip(data["sloshes"], spans, strict=True):
+            ons = [e for _, e in events if e.kind is KIND.FLAME_ON]
+            assert not [e for e in ons if abs(e.ts - slosh["climb"]) <= 120], slosh["label"]
+            # One real burn per span, and it is before the slosh.
+            assert len(ons) == 1 and ons[0].ts < slosh["peak"], slosh["label"]
+            assert all(h["end"] == "dropped" for h in held), slosh["label"]
+            assert all(h["start"] == pytest.approx(slosh["climb"], abs=0.001) for h in held)
+            assert all(h["overtake"] == pytest.approx(slosh["overtake"], abs=0.001)
+                       for h in held)
+            enders = [e for _, e in events if e.kind is KIND.ENDED_BY]
+            assert [e.ended_by for e in enders] == [boiler.ENDED_BY_CALL], slosh["label"]
+
+    def test_the_live_phantoms_were_set_aside(self):
+        """At the live phase each phantom's climb is set aside (it was what
+        2.28.3 lit); every slosh is set aside at some phase."""
+        data, _ = replay_at(PAIRS, 0.0)
+        for phase, label in ((LIVE_PHASE, "20:25"), (LIVE_PHASE, "11:09"), (34.5, "11:09")):
+            _, spans = replay_at(PAIRS, phase)
+            i = [s["label"] for s in data["sloshes"]].index(label)
+            assert [h["end"] for h in spans[i][1]] == ["dropped"], label
+        for i, slosh in enumerate(data["sloshes"]):
+            assert any(replay_at(PAIRS, p)[1][i][1] for p in (0.0, 7.5, 15.0, 22.5)), \
+                slosh["label"]
+
+    def test_without_the_guard_the_live_phantoms_are_lit_when_they_were(self):
+        bare = dataclasses.replace(CFG, relight_guard_s=0.0)
+        data, spans = replay_at(PAIRS, LIVE_PHASE, bare)
+        seen = [now for events, _ in spans for now, e in events if e.kind is KIND.FLAME_ON]
+        for live in data["live_phantoms"]:
+            assert [s for s in seen if abs(live - s) < 0.01], live
+
+    def _call_ends_on_the_returns_report(self, delay):
+        """The flame goes out at a flow report (gap +1.0); the return's report
+        of the same reading, ``delay`` later, shows the overtake (gap -3.5);
+        the flow then climbs 2.7 °C/min with no flame."""
+        obs = boiler.BurnerObserver(CFG)
+        feed_all(obs, QUIET + CLIMB + PEAK + [(820, 63.3, 52.0), (840, 59.0, 54.0)])
+        events = feed_all(obs, [(850, 55.0, 54.0)])
+        assert [e.kind for e in events] == [KIND.FLAME_OUT]
+        feed_all(obs, [(850 + delay, 55.0, 58.5)])
+        assert obs._overtake_ts == T0 + 850 + delay
+        slosh = [(870, 57.5, 58.0), (890, 59.25, 55.8), (910, 59.44, 54.9)]
+        return obs, events + feed_all(obs, slosh)
+
+    @pytest.mark.parametrize("delay", [0.004, 0.012, 0.025, 0.999])
+    def test_a_climb_from_the_flow_report_of_the_overtakes_reading_is_a_slosh(self, delay):
+        obs, events = self._call_ends_on_the_returns_report(delay)
+        assert obs.held_since == T0 + 850
+        assert not [e for e in events if e.kind is KIND.FLAME_ON]
+        events = feed_all(obs, [(930, 57.9, 56.9), (950, 56.75, 58.2), (990, 56.5, 57.0),
+                                (1010, 56.4, 56.6)]) + obs.tick(T0 + 1100)
+        assert obs.held_since is None
+        assert [e.kind for e in events] == [KIND.ENDED_BY]
+        assert events[0].ended_by == boiler.ENDED_BY_CALL
+
+    @pytest.mark.parametrize("delay", [1.5, 8.2])
+    def test_a_climb_from_an_earlier_reading_is_lit(self, delay):
+        """A return report more than ``READING_PAIR_S`` after the flow's is
+        another reading: the climb began before the overtake."""
+        obs, events = self._call_ends_on_the_returns_report(delay)
+        ons = [e for e in events if e.kind is KIND.FLAME_ON]
+        assert len(ons) == 1 and ons[0].ts == T0 + 850 and not ons[0].confirmed
+
+    def test_a_climb_a_reading_before_the_overtake_with_paired_reports_is_lit(self):
+        """The before-the-overtake case on the node's stream: each reading's
+        return report 9 ms after its flow's; the climb starts at 860, the
+        overtake shows at the next reading's return report (880.009)."""
+        obs = boiler.BurnerObserver(CFG)
+        rows = QUIET + [(600, 44.0, 36.0), (640, 54.0, 40.0), (700, 62.0, 50.0),
+                        (760, 67.0, 58.0), (780, 68.4, 60.0), (800, 67.0, 61.0),
+                        (820, 64.0, 62.5), (840, 62.0, 62.5), (860, 61.5, 62.0)]
+        prev_r = 38.0
+        paired = []
+        for t, f, r in rows:
+            paired += [(t, f, prev_r), (t + 0.009, f, r)]
+            prev_r = r
+        feed_all(obs, paired)
+        assert not obs.view(T0 + 860.009).lit
+        events = feed_all(obs, [(880, 63.0, 62.0), (880.009, 63.0, 64.6),
+                                (900, 66.0, 64.6), (900.009, 66.0, 62.0),
+                                (920, 69.0, 62.0), (920.009, 69.0, 62.5)])
+        assert obs._overtake_ts == T0 + 880.009
+        ons = [e for e in events if e.kind is KIND.FLAME_ON]
+        assert len(ons) == 1 and ons[0].ts == T0 + 860 and not ons[0].confirmed
+
+
 class TestKnownLimitAnOvertakeLateAfterThePeak:
     """Known limit (review A1, kept as on the node): the guard runs from the
     overtake alone.  When the overtake comes late after the peak (30-119 s
