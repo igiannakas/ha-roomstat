@@ -133,13 +133,12 @@ class TestHotWaterDefaults:
         assert (c.watchdog_s, c.no_heat_repair_s, c.standing_loss_c_per_h) == (
             600.0, 43200.0, 0.35)
 
-    def test_the_stored_heat_table_and_the_baseline(self):
+    def test_the_stored_heat_table(self):
         c = HotWaterConfig()
         assert c.stored_kwh_upper == (
             (0, 0.0), (5, 0.36), (10, 0.75), (15, 1.17), (20, 1.60),
             (25, 2.08), (30, 2.63), (40, 4.02), (58.5, 7.60))
         assert c.stored_kwh_lower_factor == 0.55
-        assert (c.baseline_tail_kwh, c.baseline_tail_credit_kwh) == (2.5, 1.1)
 
 
 class TestRelationsTheControllerRelies:

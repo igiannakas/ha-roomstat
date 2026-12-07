@@ -136,7 +136,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from enum import StrEnum
 
 from .boiler import BurnerEvent, BurnerEventKind, ObserverView
@@ -1056,6 +1056,15 @@ class HotWaterController:
 
     def _hhmm(self, ts: float) -> str:
         return self._dt(ts).strftime("%H:%M")
+
+    def _hhmm_up(self, ts: float) -> str:
+        """``HH:MM`` of the minute an event due at ``ts`` happens in, at the
+        latest: a time within a minute is shown as the minute after it
+        (19:03:57 reads 19:04, the run then ended at the 19:04:01 step)."""
+        when = self._dt(ts)
+        if when.second or when.microsecond:
+            when = when.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        return when.strftime("%H:%M")
 
     def _day_hhmm(self, ts: float, now: float) -> str:
         """``HH:MM`` today, ``yesterday HH:MM`` the day before, else the
@@ -2570,13 +2579,19 @@ class HotWaterController:
                                    f"{self._hhmm(self._retry_deadline(run))}")
         if self._timed:
             return Phase.TIMED, "pipe sensors stale: fixed timer"
-        if run.buffer is not None and run.buffer.verdict is BufferVerdict.PENDING \
-                and run.buffer_outcome is None:
-            return Phase.BUFFER_TRIAL, "judging the buffer attempt"
+        trial = run.buffer is not None and run.buffer.verdict is BufferVerdict.PENDING \
+            and run.buffer_outcome is None
         if run.kind is RunKind.BUFFER and judge.room_end_since is not None:
+            # The room-end hold says when the run ends even while the attempt
+            # is still judged (2.28.5; 6 Dec 2026 18:59:57-19:01:45 read
+            # "judging the buffer attempt"), and names the minute it ends in:
+            # the step that ends it comes at or after the hold's end.
             end = judge.room_end_since + self.cfg.buffer_room_end_hold_s
-            return Phase.HEATING, (f"buffer run: no room calls; ends at {self._hhmm(end)} "
-                                   "unless one calls again")
+            return (Phase.BUFFER_TRIAL if trial else Phase.HEATING,
+                    f"buffer run: no room calls; ends at {self._hhmm_up(end)} "
+                    "unless one calls again")
+        if trial:
+            return Phase.BUFFER_TRIAL, "judging the buffer attempt"
         if run.kind is RunKind.BUFFER and judge.first_on_ts is not None:
             return Phase.HEATING, "buffer run: on until no room calls, a cut-out or the cap"
         if judge.first_on_ts is None:

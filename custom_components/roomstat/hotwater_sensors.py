@@ -55,7 +55,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .activity import clip
 from .boiler import STATUS_FIRING, STATUS_IDLE, STATUS_PAUSED, STATUS_STARTING
-from .boiler_stats import BURN_KEYS, LOADS, Load
+from .boiler_stats import BURN_KEYS, LOADS, Load, counted_events
 from .hotwater_base import (
     DEVICE_BOILER,
     DEVICE_GAS,
@@ -73,6 +73,9 @@ RUNS_KEPT = 20
 EVENTS_KEPT = 10
 STATUSES = [STATUS_FIRING, STATUS_PAUSED, STATUS_STARTING, STATUS_IDLE]
 PHASES = [phase.value for phase in Phase]
+# What the gas saving is (2.28.5): an estimate, not a measurement.
+SAVING_BASIS = ("estimate against three 75-min Tado windows a day: 0.83 kWh a "
+                "scheduled run (0.33-1.33), from the money analysis of 7 Dec 2026")
 
 # Attributes that are lists or move between steps: not recorded (the recorder
 # keeps a row for each change of a recorded attribute).
@@ -156,14 +159,22 @@ def _full_cycle_attrs(manager: Any, now: float) -> dict[str, Any]:
 
 
 def _gas_saving_attrs(manager: Any, now: float) -> dict[str, Any]:
+    """The saving is an estimate against Tado's three 75-min windows a day,
+    not a measurement (2.28.5): its range comes with it.  Every figure here
+    moves only with the state (a run booked), so no row of its own."""
     price = manager.gas_cfg.price_p_per_kwh / 100.0
-    today = _today(manager, now).hw_saving_kwh
-    week = manager.stats.week(now).hw_saving_kwh
+    today = _today(manager, now)
+    week = manager.stats.week(now)
     return {
-        "pounds": round(today * price, 2),
-        "week_kwh": round(week, 2),
-        "week_pounds": round(week * price, 2),
+        "pounds": round(today.hw_saving_kwh * price, 2),
+        "kwh_low": round(today.hw_saving_low_kwh, 2),
+        "kwh_high": round(today.hw_saving_high_kwh, 2),
+        "week_kwh": round(week.hw_saving_kwh, 2),
+        "week_kwh_low": round(week.hw_saving_low_kwh, 2),
+        "week_kwh_high": round(week.hw_saving_high_kwh, 2),
+        "week_pounds": round(week.hw_saving_kwh * price, 2),
         "estimate": True,
+        "basis": SAVING_BASIS,
     }
 
 
@@ -206,20 +217,30 @@ def _last_burn_attrs(manager: Any, now: float) -> dict[str, Any]:
     }
 
 
-def _event_fields(event: Any) -> dict[str, Any]:
+def _event_fields(event: Any, counted: bool) -> dict[str, Any]:
+    """One overlay event.  ``cut_outs`` and ``burns`` are what its verdict
+    compared (from ``compared_from``, hot water on), beside the
+    ``baseline_*`` expected over the same call (2.28.5); ``event_cut_outs``
+    and ``event_burns`` are the whole event's.  ``counted``: in the overlay's
+    tally (judged, overlaid, and not a buffer attempt counted with its
+    heat-up)."""
     return {
         "room": event.room, "kind": event.kind, "start": iso(event.start_ts),
         "end": iso(event.end_ts), "overlaid": event.overlaid,
         "overlay_start": iso(event.overlay_start_ts), "deficit_c": event.deficit_c,
-        "burns": event.burns, "cut_outs": event.cut_outs,
+        "burns": int(event.compared_burns), "cut_outs": int(event.compared_cut_outs),
+        "event_burns": event.burns, "event_cut_outs": event.cut_outs,
         "longest_burn_min": minutes(event.longest_burn_s),
         "mean_burn_min": minutes(event.mean_burn_s), "call_min": minutes(event.call_s),
+        "compared_from": iso(event.compared["from_ts"]) if event.compared else None,
+        "compared_call_min": minutes(event.compared_call_s),
         "no_flame_share": round(event.no_flame_share * 100.0),
         "condensing_share": round(event.condensing_share * 100.0),
         "minutes_to_target": event.minutes_to_target, "gas_kwh": round(event.gas_kwh, 2),
         "baseline_source": event.baseline.get("source"),
         "baseline_cut_outs": event.baseline.get("cut_outs"),
         "baseline_burns": event.baseline.get("burns"),
+        "judged": event.judged, "counted": counted,
         "verdict": event.verdict,
     }
 
@@ -233,8 +254,10 @@ def _overlay_attrs(manager: Any, now: float) -> dict[str, Any]:
     last = manager.stats.overlay_last
     if last is None:
         return {"events": []}
-    attrs = _event_fields(last)
-    attrs["events"] = [_event_fields(e) for e in reversed(manager.stats.events(EVENTS_KEPT))]
+    counted = {id(e) for e in counted_events(manager.stats.events())}
+    attrs = _event_fields(last, id(last) in counted)
+    attrs["events"] = [_event_fields(e, id(e) in counted)
+                       for e in reversed(manager.stats.events(EVENTS_KEPT))]
     return attrs
 
 

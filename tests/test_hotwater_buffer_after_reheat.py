@@ -24,6 +24,7 @@ water on, the call ending or its cap.
 from __future__ import annotations
 
 import dataclasses
+import math
 
 import pytest
 
@@ -464,11 +465,40 @@ class TestABufferRunsStops:
         since = b.now
         b.run_to(since + 180)
         assert b.reasons == ["buffer"]
+        # The minute the run ends in, at the latest (2.28.5: rounded up; the
+        # step that ends it comes at or after the hold's end).
+        end = since + 240
+        shown = hhmm(math.ceil(end / 60.0) * 60.0)[:5]
         assert b.c.phase_reason == ("buffer run: no room calls; ends at "
-                                    f"{hhmm(since + 240)[:5]} unless one calls again")
+                                    f"{shown} unless one calls again")
         b.step(60)
         assert b.reasons == ["buffer", "room_call_ended"]
         assert b.commands[-1][0] == since + 240
+
+    def test_the_hold_is_shown_while_the_attempt_is_still_judged(self):
+        """6 Dec 2026: the second bedroom stopped calling at 18:59:57 with
+        the attempt still judged; the reason read "judging the buffer
+        attempt" until the verdict at 19:01:45 (2.28.5: the hold's words)."""
+        b = after_reheat()
+        b.cut_out(30)
+        b.burn(60, ret=60.0)                              # the relight: judged for 6 min
+        b.step(60, zones=frozenset())
+        since = b.now
+        b.step(60)
+        assert b.c.buffer_attempts_today[-1][1] == "pending"
+        assert b.c.phase is C.Phase.BUFFER_TRIAL
+        end = since + CFG.buffer_room_end_hold_s
+        shown = hhmm(math.ceil(end / 60.0) * 60.0)[:5]
+        assert b.c.phase_reason == (f"buffer run: no room calls; ends at {shown} unless one "
+                                    "calls again")
+        b.step(60, zones=frozenset({"living"}))          # a room calls again
+        assert b.c.phase_reason == "judging the buffer attempt"
+
+    @pytest.mark.parametrize("seconds,shown", [(0.0, "09:13"), (0.5, "09:14"), (57.0, "09:14"),
+                                               (59.999, "09:14")])
+    def test_the_end_is_shown_as_the_minute_it_ends_in(self, seconds, shown):
+        b = after_reheat()
+        assert b.c._hhmm_up(T(8, 9, 13) + seconds) == shown
 
     def test_one_poll_at_0_does_not_end_it(self):
         b = helped_buffer_run()

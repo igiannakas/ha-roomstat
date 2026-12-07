@@ -591,6 +591,60 @@ class TestAnOverlayWithNoKnownEndIsManual:
         await rig.cool(120)
         assert ("roomstat", "hw1_hw_overlay_sensor") not in rig.hass.issues
 
+    @aio
+    async def test_tado_loading_after_roomstat_logs_no_warning(self, monkeypatch, caplog):
+        """2.28.5: at every Home Assistant start the Tado entities load after
+        Roomstat, so the overlay sensor reads missing, then unavailable, for
+        seconds; until then each logged a warning and an activity line.  A
+        warning now waits for the problem to last OVERLAY_UNKNOWN_GRACE_S."""
+        rig = await Rig.create(monkeypatch, start=utc(5, 8, 0), start_entity=False)
+        rig.overlay_present = False
+        rig.hass.remove(OVERLAY)
+        with caplog.at_level(logging.WARNING):
+            await rig.build()
+            await rig.cool(30)
+            assert rig.manager.overlay_problem == "missing"
+            rig.hass.put(OVERLAY, "unavailable", {})
+            rig.hass.entity_registry.entries[OVERLAY] = type(
+                rig.hass.entity_registry.entries.get(WATER_HEATER))(OVERLAY, "tado_device")
+            await rig.cool(60)
+            assert rig.manager.overlay_problem == "unavailable"
+            rig.overlay_present = True
+            rig.hass.put(OVERLAY, "off", {"termination": None})
+            await rig.cool(600)
+        assert rig.manager.overlay_problem is None
+        assert not any("overlay sensor" in r.getMessage() for r in caplog.records)
+        assert not any("overlay sensor" in line for line in lines(rig))
+
+    @aio
+    async def test_a_problem_that_lasts_is_warned_once_and_again_after_a_fix(
+            self, monkeypatch, caplog):
+        rig = await Rig.create(monkeypatch, start=utc(5, 8, 0))
+        await rig.cool(120)
+        with caplog.at_level(logging.WARNING):
+            rig.hass.put(OVERLAY, "unavailable", {})
+            await rig.cool(150)
+            assert not any("overlay sensor" in r.getMessage() for r in caplog.records)
+            await rig.cool(60)
+            await rig.cool(600)
+            first = [r for r in caplog.records if "overlay sensor" in r.getMessage()]
+            assert len(first) == 1 and "is unavailable" in first[0].getMessage()
+            rig.hass.put(OVERLAY, "off", {"termination": None})
+            await rig.cool(120)
+            rig.hass.put(OVERLAY, "unavailable", {})
+            await rig.cool(240)
+        assert sum("overlay sensor" in r.getMessage() for r in caplog.records) == 2
+
+    @aio
+    async def test_the_control_is_the_same_inside_the_grace(self, monkeypatch):
+        """Only the warning waits: a heat from outside with no overlay sensor
+        is still taken as MANUAL after OVERLAY_UNKNOWN_GRACE_S."""
+        def prepare(rig):
+            rig.overlay_present = False
+            rig.hass.remove(OVERLAY)
+
+        rig = await self._outside_heat(monkeypatch, prepare=prepare, minutes=4)
+        assert rig.manager.tado_heat_manual is True
 
 # ----------------------------------------------------------------------
 # M4: a vacation is armed by an absence

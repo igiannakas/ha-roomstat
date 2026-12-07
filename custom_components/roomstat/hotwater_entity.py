@@ -323,6 +323,9 @@ class HotWaterManager:
         self.overlay_problem: str | None = None
         self._overlay_unknown_since: float | None = None
         self._overlay_problem_since: float | None = None
+        # The overlay sensor's problem last warned about (None: none, or it
+        # was fixed since).
+        self._overlay_warned: str | None = None
         # Heat is shown and the overlay sensor, though it exists, says nothing
         # about its end (taken as MANUAL).
         self.overlay_end_unknown = False
@@ -925,15 +928,24 @@ class HotWaterManager:
             problem = "unavailable"
         else:
             problem = None
-        if problem != self.overlay_problem and problem is not None:
-            self._log.warning(
-                "The Tado overlay sensor of the hot water zone is %s: a heat from outside "
-                "Roomstat is treated as MANUAL and handed back after the run cap", problem)
         if problem is not None and self.overlay_problem is None:
             self._overlay_problem_since = time.time()
         if problem is None:
             self._overlay_problem_since = None
+            self._overlay_warned = None
         self.overlay_problem = problem
+        # Warned once the problem has lasted OVERLAY_UNKNOWN_GRACE_S (2.28.5):
+        # at every Home Assistant start the Tado entities load after Roomstat
+        # and read missing, then unavailable, for a few seconds, which logged
+        # two warnings and two activity lines each time.  Only the warning
+        # waits: how a heat with no known end is treated is unchanged.
+        if (problem is not None and problem != self._overlay_warned
+                and self._overlay_problem_since is not None
+                and time.time() - self._overlay_problem_since >= OVERLAY_UNKNOWN_GRACE_S):
+            self._overlay_warned = problem
+            self._log.warning(
+                "The Tado overlay sensor of the hot water zone is %s: a heat from outside "
+                "Roomstat is treated as MANUAL and handed back after the run cap", problem)
         if problem is not None:
             return None
         termination = (getattr(state, "attributes", None) or {}).get("termination")

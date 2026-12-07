@@ -1,0 +1,2453 @@
+{
+ "description": "A 2.28.4-shaped roomstat.boiler_stats Store (minor 2) of 6-7 Dec 2026, built by /home/claude/hotwater_review/r2285/build_fixture.py. events: the 14 overlay events stored by 7 Dec 19:40, in the order they finished (the 2.28.2 fixture's five, then sensor.roomstat_boiler_overlay_last's events attribute: minutes to 0.1, shares to whole percent, as overlay_events_2026_12_06.json was rebuilt). records: Roomstat's observer replayed over the pipes (preempt/burns.json; 6 Dec 11:35-11:41:54 left out of the stream; the 23:43 master burn booked cut_out from its peak as live). calls: the zones' heating sensors (> 0 = calling) and the hot water runs. runs and days: the runs of the analysis's table A2 with the savings 2.28.4 booked (6 Dec 4.7, 7 Dec 2.8 kWh by 19:25).",
+ "store": {
+  "records": [
+   {
+    "start_ts": 1796536875.156593,
+    "end_ts": 1796538418.394699,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 1543.24,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 660,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 4.44575,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.8125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796538479.151068
+   },
+   {
+    "start_ts": 1796538597.687457,
+    "end_ts": 1796540675.765092,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 2078.08
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 630
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 3.87408
+    },
+    "peak_flow_c": 69.6875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796540705.463329
+   },
+   {
+    "start_ts": 1796540824.787174,
+    "end_ts": 1796541003.591872,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 178.8,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.315,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 69.625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796541023.249796
+   },
+   {
+    "start_ts": 1796541142.478958,
+    "end_ts": 1796541271.773499,
+    "ended_by": "call",
+    "load_s": {
+     "room": 129.29,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.2275,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 64.375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796541271.773499
+   },
+   {
+    "start_ts": 1796542758.538417,
+    "end_ts": 1796543464.020211,
+    "ended_by": "call",
+    "load_s": {
+     "room": 705.48,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 270,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.40594,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.0625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796543512.922564
+   },
+   {
+    "start_ts": 1796544059.570482,
+    "end_ts": 1796544229.11592,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 169.55,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.31146,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 69.0,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796544248.438717
+   },
+   {
+    "start_ts": 1796544357.968718,
+    "end_ts": 1796545013.661692,
+    "ended_by": "call",
+    "load_s": {
+     "room": 655.69,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 140,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.16758,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 64.6875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796545063.328855
+   },
+   {
+    "start_ts": 1796547689.425412,
+    "end_ts": 1796548237.069361,
+    "ended_by": "call",
+    "load_s": {
+     "room": 547.64,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 410,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.43907,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 66.0,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796548325.982833
+   },
+   {
+    "start_ts": 1796550001.829105,
+    "end_ts": 1796550339.268582,
+    "ended_by": "call",
+    "load_s": {
+     "room": 337.44,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 337.44,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.71601,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 57.1875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796550359.244767
+   },
+   {
+    "start_ts": 1796555824.145803,
+    "end_ts": 1796555943.256578,
+    "ended_by": "call",
+    "load_s": {
+     "room": 119.11,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 119.11,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.32377,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 57.25,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796556000.0
+   },
+   {
+    "start_ts": 1796557314.001039,
+    "end_ts": 1796557343.937293,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 29.94,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 29.94,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.14166,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 73.375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796557343.937293
+   },
+   {
+    "start_ts": 1796557363.843063,
+    "end_ts": 1796557380.0,
+    "ended_by": "call",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 16.16
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 0
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 0.035
+    },
+    "peak_flow_c": 57.25,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796557380.0
+   },
+   {
+    "start_ts": 1796557682.000207,
+    "end_ts": 1796557791.295793,
+    "ended_by": "call",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 109.3,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 109.3,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.21951,
+     "joint": 0.0
+    },
+    "peak_flow_c": 58.875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796557831.585311
+   },
+   {
+    "start_ts": 1796560716.118735,
+    "end_ts": 1796561193.163833,
+    "ended_by": "call",
+    "load_s": {
+     "room": 477.05,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 477.05,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.84965,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 65.3125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796561243.384911
+   },
+   {
+    "start_ts": 1796565674.812709,
+    "end_ts": 1796567006.711192,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 1331.9,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 510,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 2.99459,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.3125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796567075.824908
+   },
+   {
+    "start_ts": 1796568903.773516,
+    "end_ts": 1796569550.68121,
+    "ended_by": "call",
+    "load_s": {
+     "room": 646.91,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 646.91,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 2.27405,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 65.8125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796569590.524718
+   },
+   {
+    "start_ts": 1796572290.094446,
+    "end_ts": 1796572757.463774,
+    "ended_by": "call",
+    "load_s": {
+     "room": 467.37,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 467.37,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.15479,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 63.1875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796572817.773825
+   },
+   {
+    "start_ts": 1796579605.506068,
+    "end_ts": 1796579645.366859,
+    "ended_by": "call",
+    "load_s": {
+     "room": 39.86,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 39.86,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.0891,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 38.6875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796579685.176194
+   },
+   {
+    "start_ts": 1796579924.510331,
+    "end_ts": 1796580392.28962,
+    "ended_by": "call",
+    "load_s": {
+     "room": 467.78,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 467.78,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 2.0676,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 65.9375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796580482.460312
+   },
+   {
+    "start_ts": 1796582239.155971,
+    "end_ts": 1796583184.476773,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 945.32,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 630,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 2.27777,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.5,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796583223.16035
+   },
+   {
+    "start_ts": 1796583343.775861,
+    "end_ts": 1796583841.392505,
+    "ended_by": "call",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 497.62
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 497.62
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 1.63531
+    },
+    "peak_flow_c": 64.5,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796583911.62627
+   },
+   {
+    "start_ts": 1796587275.661428,
+    "end_ts": 1796587734.221441,
+    "ended_by": "call",
+    "load_s": {
+     "room": 458.56,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 458.56,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.08241,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 62.9375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796587773.410737
+   },
+   {
+    "start_ts": 1796588221.22503,
+    "end_ts": 1796588719.383879,
+    "ended_by": "call",
+    "load_s": {
+     "room": 498.16,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 498.16,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.4333,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 62.625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796588759.345386
+   },
+   {
+    "start_ts": 1796588759.345386,
+    "end_ts": 1796588818.960235,
+    "ended_by": "unknown",
+    "load_s": {
+     "room": 59.61,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 10,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.105,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 57.5,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796588858.854896
+   },
+   {
+    "start_ts": 1796589703.769834,
+    "end_ts": 1796589863.135061,
+    "ended_by": "unknown",
+    "load_s": {
+     "room": 159.37,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 159.37,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.3432,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 62.375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796589972.783733
+   },
+   {
+    "start_ts": 1796590072.230268,
+    "end_ts": 1796591881.109527,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 1808.88
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 870
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 3.98463
+    },
+    "peak_flow_c": 68.5625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796591910.920391
+   },
+   {
+    "start_ts": 1796592050.675687,
+    "end_ts": 1796592269.976815,
+    "ended_by": "call",
+    "load_s": {
+     "room": 219.3,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 219.3,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.75542,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 63.625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796592310.456002
+   },
+   {
+    "start_ts": 1796593404.182192,
+    "end_ts": 1796593663.242406,
+    "ended_by": "call",
+    "load_s": {
+     "room": 259.06,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 259.06,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.60438,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 57.25,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796593703.266247
+   },
+   {
+    "start_ts": 1796597613.471851,
+    "end_ts": 1796598092.159933,
+    "ended_by": "call",
+    "load_s": {
+     "room": 478.69,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 478.69,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.98855,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 67.0,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796598131.545393
+   },
+   {
+    "start_ts": 1796600584.179766,
+    "end_ts": 1796601321.142908,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 736.96,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 600,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.79172,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.0625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796601360.705687
+   },
+   {
+    "start_ts": 1796601461.059407,
+    "end_ts": 1796602247.071598,
+    "ended_by": "call",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 786.01
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 440
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 1.46957
+    },
+    "peak_flow_c": 67.9375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796602306.71908
+   },
+   {
+    "start_ts": 1796611971.141209,
+    "end_ts": 1796612239.246793,
+    "ended_by": "call",
+    "load_s": {
+     "room": 268.11,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 268.11,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.05184,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 63.5,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796612278.938499
+   },
+   {
+    "start_ts": 1796615142.477131,
+    "end_ts": 1796615341.114127,
+    "ended_by": "call",
+    "load_s": {
+     "room": 198.64,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 198.64,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.44426,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 48.25,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796615390.80113
+   },
+   {
+    "start_ts": 1796617993.868166,
+    "end_ts": 1796618192.629153,
+    "ended_by": "call",
+    "load_s": {
+     "room": 198.76,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 198.76,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.43433,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 47.4375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796618251.878131
+   },
+   {
+    "start_ts": 1796622130.10397,
+    "end_ts": 1796622517.504312,
+    "ended_by": "call",
+    "load_s": {
+     "room": 387.4,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 387.4,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.45877,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 65.75,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796622557.379969
+   },
+   {
+    "start_ts": 1796623421.216303,
+    "end_ts": 1796624491.868491,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 1070.65,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 550,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 2.93692,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.3125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796624552.552686
+   },
+   {
+    "start_ts": 1796624651.968801,
+    "end_ts": 1796628405.304542,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 3753.34
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 290
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 6.58
+    },
+    "peak_flow_c": 68.75,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796628425.439534
+   },
+   {
+    "start_ts": 1796629120.305586,
+    "end_ts": 1796629170.129506,
+    "ended_by": "unknown",
+    "load_s": {
+     "room": 49.82,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.0875,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 58.9375,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796629209.867036
+   },
+   {
+    "start_ts": 1796629209.867036,
+    "end_ts": 1796630303.404311,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 1093.54,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 680,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 2.36247,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796630342.052892
+   },
+   {
+    "start_ts": 1796630601.697335,
+    "end_ts": 1796630721.794209,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 120.1
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 0
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 0.2275
+    },
+    "peak_flow_c": 68.8125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796630741.116918
+   },
+   {
+    "start_ts": 1796631139.076989,
+    "end_ts": 1796631258.658256,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 119.58,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.2415,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.6875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796631278.557899
+   },
+   {
+    "start_ts": 1796632204.280347,
+    "end_ts": 1796632352.931476,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 148.65,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.26708,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796632374.134268
+   },
+   {
+    "start_ts": 1796635471.460332,
+    "end_ts": 1796636615.00794,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 1143.55,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 570,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 2.76453,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.6875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796636635.378505
+   },
+   {
+    "start_ts": 1796636754.432962,
+    "end_ts": 1796637292.306978,
+    "ended_by": "call",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 537.87
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 537.87
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 0.0,
+     "joint": 1.23442
+    },
+    "peak_flow_c": 64.5625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796637341.712803
+   },
+   {
+    "start_ts": 1796638911.529188,
+    "end_ts": 1796639180.163638,
+    "ended_by": "call",
+    "load_s": {
+     "room": 268.63,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 268.63,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.67745,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 58.1875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796639220.08106
+   },
+   {
+    "start_ts": 1796641583.787885,
+    "end_ts": 1796641734.234679,
+    "ended_by": "call",
+    "load_s": {
+     "room": 150.45,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 150.45,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.44376,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 59.875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796641774.126927
+   },
+   {
+    "start_ts": 1796641774.126927,
+    "end_ts": 1796641834.48389,
+    "ended_by": "unknown",
+    "load_s": {
+     "room": 60.36,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 10,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.1225,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 55.125,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796641873.906545
+   },
+   {
+    "start_ts": 1796646556.888987,
+    "end_ts": 1796646875.23064,
+    "ended_by": "call",
+    "load_s": {
+     "room": 318.34,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 318.34,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 1.35179,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 64.5625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796646935.419686
+   },
+   {
+    "start_ts": 1796652111.449784,
+    "end_ts": 1796654228.400759,
+    "ended_by": "cut_out",
+    "load_s": {
+     "room": 0.0,
+     "hot_water": 2116.95,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 0.0,
+     "hot_water": 980,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 0.0,
+     "hot_water": 5.02904,
+     "joint": 0.0
+    },
+    "peak_flow_c": 68.1875,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796654347.570441
+   },
+   {
+    "start_ts": 1796655252.170045,
+    "end_ts": 1796656546.638632,
+    "ended_by": "call",
+    "load_s": {
+     "room": 1294.47,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "condensing_s": {
+     "room": 850,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "gas_kwh": {
+     "room": 3.69791,
+     "hot_water": 0.0,
+     "joint": 0.0
+    },
+    "peak_flow_c": 67.625,
+    "call_to_flame_s": null,
+    "pause_before_s": null,
+    "out_ts": 1796656566.684419
+   }
+  ],
+  "open": null,
+  "days": {
+   "2026-12-05": {
+    "starts": 0,
+    "cut_outs": 0,
+    "longest_burn_s": 0.0,
+    "burn_s": {
+     "room_condensing": 0.0,
+     "room_non_condensing": 0.0,
+     "hot_water_condensing": 0.0,
+     "hot_water_non_condensing": 0.0,
+     "joint_condensing": 0.0,
+     "joint_non_condensing": 0.0
+    },
+    "gas": {
+     "room_condensing": 0.0,
+     "room_non_condensing": 0.0,
+     "hot_water_condensing": 0.0,
+     "hot_water_non_condensing": 0.0,
+     "joint_condensing": 0.0,
+     "joint_non_condensing": 0.0
+    },
+    "degree_days": 0.0,
+    "saving_kwh": 0.0
+   },
+   "2026-12-06": {
+    "starts": 0,
+    "cut_outs": 0,
+    "longest_burn_s": 0.0,
+    "burn_s": {
+     "room_condensing": 0.0,
+     "room_non_condensing": 0.0,
+     "hot_water_condensing": 0.0,
+     "hot_water_non_condensing": 0.0,
+     "joint_condensing": 0.0,
+     "joint_non_condensing": 0.0
+    },
+    "gas": {
+     "room_condensing": 0.0,
+     "room_non_condensing": 0.0,
+     "hot_water_condensing": 0.0,
+     "hot_water_non_condensing": 0.0,
+     "joint_condensing": 0.0,
+     "joint_non_condensing": 0.0
+    },
+    "degree_days": 0.0,
+    "saving_kwh": 4.7
+   },
+   "2026-12-07": {
+    "starts": 0,
+    "cut_outs": 0,
+    "longest_burn_s": 0.0,
+    "burn_s": {
+     "room_condensing": 0.0,
+     "room_non_condensing": 0.0,
+     "hot_water_condensing": 0.0,
+     "hot_water_non_condensing": 0.0,
+     "joint_condensing": 0.0,
+     "joint_non_condensing": 0.0
+    },
+    "gas": {
+     "room_condensing": 0.0,
+     "room_non_condensing": 0.0,
+     "hot_water_condensing": 0.0,
+     "hot_water_non_condensing": 0.0,
+     "joint_condensing": 0.0,
+     "joint_non_condensing": 0.0
+    },
+    "degree_days": 0.0,
+    "saving_kwh": 2.8
+   }
+  },
+  "events": [
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796536800.0,
+    "end_ts": 1796542414.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796538479.0,
+    "deficit_c": 1.820000457763701,
+    "burns": 4,
+    "cut_outs": 3,
+    "longest_burn_s": 2076.0,
+    "mean_burn_s": 966.0,
+    "call_s": 4374.0,
+    "no_flame_s": 524.9,
+    "condensing_share": 0.33,
+    "minutes_to_target": 130.55491121610007,
+    "gas_kwh": 8.72,
+    "baseline": {
+     "burns": 11,
+     "cut_outs": 10,
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "minutes_to_target": 133,
+     "source": "reference",
+     "events": 0,
+     "call_s": 4980.0
+    },
+    "verdict": "Overlay helped: 3 cut-outs vs 10, condensing 33 % vs 20 %",
+    "judged": true
+   },
+   {
+    "room": "Second Bedroom Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796549580.0,
+    "end_ts": 1796549591.0,
+    "overlaid": false,
+    "overlay_start_ts": null,
+    "deficit_c": 1.5149993896483984,
+    "burns": 0,
+    "cut_outs": 0,
+    "longest_burn_s": 0.0,
+    "mean_burn_s": 0.0,
+    "call_s": 0.0,
+    "no_flame_s": 0.0,
+    "condensing_share": 0.0,
+    "minutes_to_target": null,
+    "gas_kwh": 0.0,
+    "baseline": {
+     "burns": 11,
+     "cut_outs": 10,
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "minutes_to_target": 133,
+     "source": "reference",
+     "events": 0,
+     "call_s": 4980.0
+    },
+    "verdict": "Alone: 0 cut-outs (baseline 10)",
+    "judged": true
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796555751.0,
+    "end_ts": 1796555943.0,
+    "overlaid": false,
+    "overlay_start_ts": null,
+    "deficit_c": 1.1700000762938991,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 120.0,
+    "mean_burn_s": 120.0,
+    "call_s": 84.0,
+    "no_flame_s": 26.9,
+    "condensing_share": 1.0,
+    "minutes_to_target": null,
+    "gas_kwh": 0.32,
+    "baseline": {
+     "burns": 11,
+     "cut_outs": 10,
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "minutes_to_target": 133,
+     "source": "reference",
+     "events": 0,
+     "call_s": 4980.0
+    },
+    "verdict": "Alone: 0 cut-outs (baseline 10)",
+    "judged": true
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "buffer",
+    "start_ts": 1796557343.0,
+    "end_ts": 1796557791.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796557344.0,
+    "deficit_c": 0.009999084472699593,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 348.0,
+    "mean_burn_s": 348.0,
+    "call_s": 156.0,
+    "no_flame_s": 99.8,
+    "condensing_share": 1.0,
+    "minutes_to_target": null,
+    "gas_kwh": 0.68,
+    "baseline": {
+     "burns": 0.3,
+     "cut_outs": 0.3,
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "minutes_to_target": null,
+     "source": "reference",
+     "events": 0,
+     "call_s": 4980.0
+    },
+    "verdict": "Too short to judge: 0 cut-outs in 3 min of call, 0.3 expected",
+    "judged": false
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796568667.0,
+    "end_ts": 1796569550.0,
+    "overlaid": false,
+    "overlay_start_ts": null,
+    "deficit_c": 1.1100006103516016,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 648.0,
+    "mean_burn_s": 648.0,
+    "call_s": 822.0,
+    "no_flame_s": 189.1,
+    "condensing_share": 1.0,
+    "minutes_to_target": null,
+    "gas_kwh": 2.26,
+    "baseline": {
+     "burns": 11,
+     "cut_outs": 10,
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "minutes_to_target": 133,
+     "source": "reference",
+     "events": 0,
+     "call_s": 4980.0
+    },
+    "verdict": "Alone: 0 cut-outs (baseline 10)",
+    "judged": true
+   },
+   {
+    "room": "Second Bedroom Thermostat",
+    "kind": "buffer",
+    "start_ts": 1796583223.0,
+    "end_ts": 1796583841.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796583223.0,
+    "deficit_c": -1.3449993133544993,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 498.0,
+    "mean_burn_s": 498.0,
+    "call_s": 372.0,
+    "no_flame_s": 119.0,
+    "condensing_share": 1.0,
+    "minutes_to_target": null,
+    "gas_kwh": 1.64,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 0.8,
+     "cut_outs": 0.8,
+     "source": "reference",
+     "minutes_to_target": null
+    },
+    "verdict": "Too short to judge: 0 cut-outs in 6 min of call, 0.8 expected",
+    "judged": false
+   },
+   {
+    "room": "Second Bedroom Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796582144.0,
+    "end_ts": 1796583841.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796583223.0,
+    "deficit_c": 1.8999996185302983,
+    "burns": 2,
+    "cut_outs": 1,
+    "longest_burn_s": 948.0,
+    "mean_burn_s": 720.0,
+    "call_s": 1428.0,
+    "no_flame_s": 228.5,
+    "condensing_share": 0.78,
+    "minutes_to_target": null,
+    "gas_kwh": 3.93,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 11,
+     "cut_outs": 10,
+     "source": "reference",
+     "minutes_to_target": 133
+    },
+    "verdict": "Overlay helped: 1 cut-out vs 10, condensing 78 % vs 20 %",
+    "judged": true
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796597538.0,
+    "end_ts": 1796598827.0,
+    "overlaid": false,
+    "overlay_start_ts": null,
+    "deficit_c": 2.5049999237061016,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 480.0,
+    "mean_burn_s": 480.0,
+    "call_s": 492.0,
+    "no_flame_s": 29.5,
+    "condensing_share": 1.0,
+    "minutes_to_target": null,
+    "gas_kwh": 2.0,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 11,
+     "cut_outs": 10,
+     "source": "reference",
+     "minutes_to_target": 133
+    },
+    "verdict": "Alone: 0 cut-outs (baseline 10)",
+    "judged": true
+   },
+   {
+    "room": "Master Bedroom Thermostat",
+    "kind": "buffer",
+    "start_ts": 1796601360.0,
+    "end_ts": 1796602247.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796601360.0,
+    "deficit_c": -0.2900001525879006,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 786.0,
+    "mean_burn_s": 786.0,
+    "call_s": 0.0,
+    "no_flame_s": 0.0,
+    "condensing_share": 0.56,
+    "minutes_to_target": null,
+    "gas_kwh": 1.48,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 0.0,
+     "cut_outs": 0.0,
+     "source": "reference",
+     "minutes_to_target": null
+    },
+    "verdict": "Too short to judge: 0 cut-outs in 0 min of call, 0 expected",
+    "judged": false
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "buffer",
+    "start_ts": 1796630342.0,
+    "end_ts": 1796630741.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796630342.0,
+    "deficit_c": 0.1199996948242017,
+    "burns": 1,
+    "cut_outs": 1,
+    "longest_burn_s": 120.0,
+    "mean_burn_s": 120.0,
+    "call_s": 402.0,
+    "no_flame_s": 281.4,
+    "condensing_share": 0.0,
+    "minutes_to_target": null,
+    "gas_kwh": 0.21,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 0.8,
+     "cut_outs": 0.0,
+     "source": "own",
+     "minutes_to_target": null
+    },
+    "verdict": "Too short to judge: 1 cut-out in 7 min of call, 0 expected",
+    "judged": false
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796623200.0,
+    "end_ts": 1796628947.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796624552.0,
+    "deficit_c": 1.695000457763701,
+    "burns": 2,
+    "cut_outs": 2,
+    "longest_burn_s": 3756.0,
+    "mean_burn_s": 2412.0,
+    "call_s": 5166.0,
+    "no_flame_s": 361.6,
+    "condensing_share": 0.17,
+    "minutes_to_target": 127.75774315992992,
+    "gas_kwh": 9.58,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 11,
+     "cut_outs": 10,
+     "source": "reference",
+     "minutes_to_target": 133
+    },
+    "verdict": "Overlay helped: 2 cut-outs vs 10, condensing 17 % vs 20 %",
+    "judged": true
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "buffer",
+    "start_ts": 1796636635.0,
+    "end_ts": 1796637292.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796636635.0,
+    "deficit_c": -0.05000038146970098,
+    "burns": 1,
+    "cut_outs": 0,
+    "longest_burn_s": 540.0,
+    "mean_burn_s": 540.0,
+    "call_s": 384.0,
+    "no_flame_s": 119.0,
+    "condensing_share": 1.0,
+    "minutes_to_target": null,
+    "gas_kwh": 1.24,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 0.8,
+     "cut_outs": 0.0,
+     "source": "own",
+     "minutes_to_target": null
+    },
+    "verdict": "Too short to judge: 0 cut-outs in 6 min of call, 0 expected",
+    "judged": false
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796635189.0,
+    "end_ts": 1796637292.0,
+    "overlaid": true,
+    "overlay_start_ts": 1796636635.0,
+    "deficit_c": 1.9349994659424006,
+    "burns": 2,
+    "cut_outs": 1,
+    "longest_burn_s": 1146.0,
+    "mean_burn_s": 840.0,
+    "call_s": 1782.0,
+    "no_flame_s": 374.2,
+    "condensing_share": 0.66,
+    "minutes_to_target": null,
+    "gas_kwh": 4.02,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 11,
+     "cut_outs": 10,
+     "source": "reference",
+     "minutes_to_target": 133
+    },
+    "verdict": "Overlay helped: 1 cut-out vs 10, condensing 66 % vs 20 %",
+    "judged": true
+   },
+   {
+    "room": "Living Room Thermostat",
+    "kind": "heatup",
+    "start_ts": 1796655242.0,
+    "end_ts": 1796656546.0,
+    "overlaid": false,
+    "overlay_start_ts": null,
+    "deficit_c": 1.069999694824201,
+    "burns": 2,
+    "cut_outs": 0,
+    "longest_burn_s": 936.0,
+    "mean_burn_s": 630.0,
+    "call_s": 1176.0,
+    "no_flame_s": 23.5,
+    "condensing_share": 0.67,
+    "minutes_to_target": null,
+    "gas_kwh": 3.66,
+    "baseline": {
+     "longest_burn_s": 1740,
+     "mean_burn_s": 312,
+     "no_flame_share": 0.3253012048192771,
+     "condensing_share": 0.2,
+     "call_s": 4980.0,
+     "events": 0,
+     "burns": 11,
+     "cut_outs": 10,
+     "source": "reference",
+     "minutes_to_target": 133
+    },
+    "verdict": "Alone: 0 cut-outs (baseline 10)",
+    "judged": true
+   }
+  ],
+  "live": [],
+  "runs": [
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "early",
+    "started_ts": 1796538479.0,
+    "stopped_ts": 1796540246.0,
+    "stop_reason": "efficient",
+    "counts_as_reheat": true,
+    "saving_kwh": 1.9
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "buffer",
+    "started_ts": 1796557343.0,
+    "stopped_ts": 1796557791.0,
+    "stop_reason": "buffer_no_relight",
+    "counts_as_reheat": false,
+    "saving_kwh": 0.0
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "anchor",
+    "started_ts": 1796565600.0,
+    "stopped_ts": 1796567040.0,
+    "stop_reason": "cut_out",
+    "counts_as_reheat": true,
+    "saving_kwh": 1.4
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "buffer",
+    "started_ts": 1796583223.0,
+    "stopped_ts": 1796583841.0,
+    "stop_reason": "room_call_ended",
+    "counts_as_reheat": false,
+    "saving_kwh": 0.0
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "join",
+    "started_ts": 1796589903.0,
+    "stopped_ts": 1796591883.0,
+    "stop_reason": "cut_out",
+    "counts_as_reheat": true,
+    "saving_kwh": 1.4
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "buffer",
+    "started_ts": 1796601360.0,
+    "stopped_ts": 1796602247.0,
+    "stop_reason": "room_call_ended",
+    "counts_as_reheat": false,
+    "saving_kwh": 0.0
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "early",
+    "started_ts": 1796624552.0,
+    "stopped_ts": 1796628452.0,
+    "stop_reason": "cut_out",
+    "counts_as_reheat": true,
+    "saving_kwh": 1.4
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "buffer",
+    "started_ts": 1796630342.0,
+    "stopped_ts": 1796630741.0,
+    "stop_reason": "buffer_failed",
+    "counts_as_reheat": true,
+    "saving_kwh": 0.0
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "buffer",
+    "started_ts": 1796636635.0,
+    "stopped_ts": 1796637292.0,
+    "stop_reason": "room_call_ended",
+    "counts_as_reheat": false,
+    "saving_kwh": 0.0
+   },
+   {
+    "first_burn_s": null,
+    "heavy": false,
+    "stored_kwh": null,
+    "store_estimate_c": null,
+    "gas_kwh": 0.0,
+    "done": true,
+    "kind": "anchor",
+    "started_ts": 1796652000.0,
+    "stopped_ts": 1796654280.0,
+    "stop_reason": "cut_out",
+    "counts_as_reheat": true,
+    "saving_kwh": 1.4
+   }
+  ],
+  "calls": [
+   [
+    1796536200.0,
+    [],
+    false
+   ],
+   [
+    1796536811.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796538479.0,
+    [
+     "Living Room Thermostat"
+    ],
+    true
+   ],
+   [
+    1796540246.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796541185.0,
+    [],
+    false
+   ],
+   [
+    1796542445.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796543640.0,
+    [],
+    false
+   ],
+   [
+    1796543885.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796545745.0,
+    [],
+    false
+   ],
+   [
+    1796547365.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796548294.0,
+    [],
+    false
+   ],
+   [
+    1796549885.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796550545.0,
+    [],
+    false
+   ],
+   [
+    1796555797.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796555880.0,
+    [],
+    false
+   ],
+   [
+    1796556824.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796557343.0,
+    [
+     "Living Room Thermostat"
+    ],
+    true
+   ],
+   [
+    1796557500.0,
+    [],
+    true
+   ],
+   [
+    1796557791.0,
+    [],
+    false
+   ],
+   [
+    1796560664.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796561280.0,
+    [],
+    false
+   ],
+   [
+    1796565600.0,
+    [],
+    true
+   ],
+   [
+    1796567040.0,
+    [],
+    false
+   ],
+   [
+    1796568713.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796569536.0,
+    [],
+    false
+   ],
+   [
+    1796572245.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796572814.0,
+    [],
+    false
+   ],
+   [
+    1796579699.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796580720.0,
+    [],
+    false
+   ],
+   [
+    1796582170.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796583223.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796583597.0,
+    [],
+    true
+   ],
+   [
+    1796583841.0,
+    [],
+    false
+   ],
+   [
+    1796585656.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796586660.0,
+    [],
+    false
+   ],
+   [
+    1796587211.0,
+    [
+     "Master Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796588100.0,
+    [],
+    false
+   ],
+   [
+    1796588236.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796588356.0,
+    [
+     "Living Room Thermostat",
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796588820.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796589000.0,
+    [],
+    false
+   ],
+   [
+    1796589180.0,
+    [
+     "Master Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796589903.0,
+    [
+     "Master Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796590440.0,
+    [
+     "Master Bedroom Thermostat",
+     "Second Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796590936.0,
+    [
+     "Living Room Thermostat",
+     "Master Bedroom Thermostat",
+     "Second Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796591386.0,
+    [
+     "Living Room Thermostat",
+     "Second Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796591416.0,
+    [
+     "Living Room Thermostat"
+    ],
+    true
+   ],
+   [
+    1796591883.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796592600.0,
+    [],
+    false
+   ],
+   [
+    1796592960.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796593860.0,
+    [],
+    false
+   ],
+   [
+    1796597583.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796598076.0,
+    [],
+    false
+   ],
+   [
+    1796600520.0,
+    [
+     "Master Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796601360.0,
+    [
+     "Master Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796601361.0,
+    [],
+    true
+   ],
+   [
+    1796601556.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    true
+   ],
+   [
+    1796601960.0,
+    [],
+    true
+   ],
+   [
+    1796602247.0,
+    [],
+    false
+   ],
+   [
+    1796611936.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796612400.0,
+    [],
+    false
+   ],
+   [
+    1796614740.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796615640.0,
+    [],
+    false
+   ],
+   [
+    1796617620.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796618417.0,
+    [],
+    false
+   ],
+   [
+    1796622077.0,
+    [
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796622660.0,
+    [],
+    false
+   ],
+   [
+    1796623211.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796624552.0,
+    [
+     "Living Room Thermostat"
+    ],
+    true
+   ],
+   [
+    1796628377.0,
+    [],
+    true
+   ],
+   [
+    1796628452.0,
+    [],
+    false
+   ],
+   [
+    1796628960.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796629503.0,
+    [
+     "Living Room Thermostat",
+     "Second Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796629997.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796630342.0,
+    [
+     "Living Room Thermostat"
+    ],
+    true
+   ],
+   [
+    1796630741.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796632560.0,
+    [],
+    false
+   ],
+   [
+    1796633027.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796633057.0,
+    [],
+    false
+   ],
+   [
+    1796635234.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796636635.0,
+    [
+     "Living Room Thermostat"
+    ],
+    true
+   ],
+   [
+    1796637019.0,
+    [],
+    true
+   ],
+   [
+    1796637292.0,
+    [],
+    false
+   ],
+   [
+    1796638860.0,
+    [
+     "Master Bedroom Thermostat"
+    ],
+    false
+   ],
+   [
+    1796639177.0,
+    [],
+    false
+   ],
+   [
+    1796641277.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796641920.0,
+    [],
+    false
+   ],
+   [
+    1796646497.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796646960.0,
+    [],
+    false
+   ],
+   [
+    1796652000.0,
+    [],
+    true
+   ],
+   [
+    1796654280.0,
+    [],
+    false
+   ],
+   [
+    1796655287.0,
+    [
+     "Living Room Thermostat"
+    ],
+    false
+   ],
+   [
+    1796656522.0,
+    [],
+    false
+   ]
+  ],
+  "meter": {
+   "readings": [],
+   "intervals": [],
+   "bins": [],
+   "covered": []
+  }
+ }
+}

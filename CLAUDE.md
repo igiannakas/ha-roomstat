@@ -3035,9 +3035,23 @@ below come from the pipe recordings of 4-5 Dec 2026
     showed the flow 3.5 °C over the return was lit by two ticks (the
     reviewer's `case_stagnant`, `test_a_slosh_then_silent_sensors_with_the_gap_open_is_never_lit`:
     now held until the stale rule forgets it 15 min after the last report,
-    never lit). On the 20-s stream a real relight is confirmed 140-160 s
-    after its start (the first report at or after 120 s, then the next);
-    later when the pipes report less often. Any picture, a tick's
+    never lit). On the 20-s stream a held climb whose rise eases under
+    2.25 °C/min within its first 2 min is confirmed 140-160 s after its
+    start (the first report at or after 120 s, then the next), timed at
+    its own start; later when the pipes report less often. **A climb that
+    keeps rising at 2.25 °C/min or more is not confirmed** (review of
+    2.28.4, m1; documented in 2.28.5, the observer unchanged): `_flame_on`
+    takes a climb's start as the lowest flow of the last 120 s, which slides
+    forward on a steady climb, and `_hold` keeps a held climb's clock only
+    while its start is the same, so the clock starts again at each slide;
+    once the start has slid past overtake + 60 s the climb is lit as an
+    ordinary ignition, about 180 s after it began, dated about 60 s late
+    (the start it slid to) and not marked `confirmed` (the reviewer's
+    `worst.py`: a burn ending at 850, the overtake at 850.012, the flow
+    rising 1.2 °C every 20 s: FLAME_ON seen at 1030.012, timed 910.012,
+    `confirmed=False`; the same on 2.28.3). It is lit, never sooner than
+    the confirmation would have; matching a held climb by containment
+    instead of an equal start would fix it in a later release. Any picture, a tick's
     included, with the gap under 3.0 drops it (the latest values show no
     flame), and a dropped climb is not set aside again (`_dropped_start`; the
     same climb seen again keeps its clock); an unusable reading decides
@@ -3272,7 +3286,13 @@ below come from the pipe recordings of 4-5 Dec 2026
   room has called for heat for 4 min`: its job is done; before the relight
   booked as `no_relight`, after it as `success`; while the hold runs the
   phase reason reads `buffer run: no room calls; ends at 07:17 unless one
-  calls again`); a cut-out (S3, `cut_out`: the cylinder takes no more, the
+  calls again`, also while the attempt is still judged (the phase then
+  stays `buffer_trial`), with the minute the run ends in, rounded up
+  (`_hhmm_up`: the step that ends it comes at or after the hold's end).
+  2.28.5, display only (`_run_phase`): 6 Dec 2026 the second bedroom
+  stopped calling at 18:59:57 and the reason read "judging the buffer
+  attempt" until the verdict at 19:01:45, then "ends at 19:03" for a run
+  the 19:04:01 step ended); a cut-out (S3, `cut_out`: the cylinder takes no more, the
   lockout, the line `Buffer run: a cut-out with hot water on, the cylinder
   takes no more; no buffer attempt for 30 min`); the call ending (S4); the
   cap (75 min). A cut-out and the room's end in one step is the cut-out.
@@ -3716,8 +3736,14 @@ below come from the pipe recordings of 4-5 Dec 2026
   is a buffer run's (then none until a reheat of another kind).
 - **Overlay sensor** (`_overlay_termination`): an unknown termination is
   MANUAL after `OVERLAY_UNKNOWN_GRACE_S` (180 s), so an outside heat is
-  handed back (about 75 min); a warning once, and the `hw_overlay_sensor`
-  repair after 5 min.
+  handed back (about 75 min); a warning once the problem has lasted
+  `OVERLAY_UNKNOWN_GRACE_S` (once per problem, `_overlay_warned`, again
+  after a fix), and the `hw_overlay_sensor` repair after 5 min. 2.28.5:
+  until then the warning came at once, and at every Home Assistant start
+  (the Tado entities load after Roomstat) the log and the activity log
+  had "… is missing" and "… is unavailable" within seconds, both cleared
+  by themselves. Only the warning waits: `overlay_problem` and how a heat
+  with no known end is treated are unchanged.
 - **Vacation is armed by an absence** (`_vacation_armed`, `arm_vacation`):
   set when someone_home is False, or None with a valid arrival;
   `_due_for_return` needs it; persisted (`vacation_armed`). Vacation
@@ -3877,9 +3903,51 @@ below come from the pipe recordings of 4-5 Dec 2026
   restore-state extra data): `roomstat.hot_water_state` (version 1: the
   mode, vacation, the controller's state (the run, the full cycle pending,
   the lockout, the last reheat and stops, `vacation_armed`) and the activity
-  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 2
-  since 2.28.3, `migrate_store`): the day's counters, long-term totals, the
+  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 3
+  since 2.28.5, `migrate_store`): the day's counters, long-term totals, the
   gas model's readings and calibration, the overlay events and the savings.
+  Minor 3 (2.28.5) judges every saved overlay event again under 2.28.5's
+  rules (`rejudge_saved`: from the saved burn records, kept 7 days, and
+  call log, kept 48 h; see "Overlay verdicts" for what it does without
+  them), adds `compared` per event, re-bases every finished run's saving
+  (`_rebase_run`, `run_saving`; a full cycle's becomes 0) with
+  `saving_low_kwh` / `saving_high_kwh` per run
+  and day, and sets `saving_days_from_runs` (`SAVING_FROM_RUNS_KEY`), on
+  which `from_store` sums each day's saving again from its kept runs (a day
+  is a local date; the migrate function has no time zone); `to_store`
+  never writes the flag, so it is done once. A day none of whose runs is
+  kept keeps its figure (none yet: runs are kept 60 days, the statistics
+  began on 5 Dec; such a day, if 2.28.4 saved it negative, reads 0: every
+  day's saving is floored at 0 when read). **The migration never takes the
+  statistics down** (review of 2.28.5, MINOR 2): an exception in the
+  Store's migrate function makes the Store start the whole statistics
+  afresh (days, totals, meter readings and calibration, call log), so each
+  saved event is read and judged on its own (`_read_event`, `except
+  Exception`: the reviewer's fuzz of 20,000 corruptions raised
+  `OverflowError` from `int(inf)` 82 times), one that cannot be is kept as
+  it was saved (the loader drops what it cannot read) and the others are
+  judged; the events step as a whole, each run's re-base (`_rebase_run`)
+  and each run's share of a day's re-sum (`_sum_savings_from_runs`) are
+  contained the same way, leaving the stored value
+  (`TestAMigrationThatCannotFail`). Loading reads the events one by one
+  too: one that cannot be read is dropped with a line (`N of the saved
+  events could not be read and was dropped`), the others kept (until
+  2.28.5 one bad event dropped them all). Not repaired: on the release day the
+  long-term statistics of the gas saving and the overlay tally sensors
+  show a one-off step that nothing reads (the Energy dashboard has no gas
+  entries; the Heating insights cards read states and attributes): today's
+  `gas_saving_today` falls at the restart if runs were booked that day
+  (6-7 Dec: 2.8 → 1.66 kWh), and being `total_increasing` the recorder
+  reads that as a meter reset, so the day's statistic is about 5.3 kWh
+  (2.8 + the day's final 2.49) instead of 2.49; the overlay tallies are
+  `total` and their sum follows the state down (cut-outs avoided 33 →
+  15.5: a step of −17.5). A
+  downgrade to 2.28.4 loads a minor-3 save with no line (checked: its
+  migrate function passes it through and every key it reads is there); its
+  tally then sets the whole event's cut-outs against the expected figure
+  from hot water on and counts a buffer attempt inside a heat-up twice
+  (13.6 cut-outs, 11.2 starts on the 6-7 Dec save), and new events go back
+  to its rules.
   Minor 2 adds `judged` per overlay event (each saved event re-judged once
   by `comparable`; one that cannot be compared gets the "Too short to
   judge" verdict, the rest keep theirs word for word) and `out_ts` per burn
@@ -3904,35 +3972,185 @@ below come from the pipe recordings of 4-5 Dec 2026
   10 ratios, clamped 0.7-1.4; a jump over 30 m3 needs `force`; seven seed
   readings are in the code. Cooking is absorbed in the factor. **Control
   never uses the factor**, only the displayed gas.
-- **Overlay verdicts** (`boiler_stats.py`): the baseline is the median of the
-  last 5 stand-alone heat-ups within 0.5 °C of the deficit (at least 3),
-  else the 5 Dec 06:00 living room (11 burns, 10 cut-outs, 27 min and 83
-  min of no flame, 20 % condensing, 133 min). Verdicts: Overlay helped, No
-  better, Worse, Alone, Too short to judge. **A buffer attempt is compared
-  only when its baseline expects at least one cut-out in its call**
-  (2.28.3, `comparable`, `MIN_EXPECTED_CUT_OUTS` 1.0, on the scaled figure
-  as kept, to 0.1, besides `buffer_min_call_s`; `OverlayEvent.judged`,
-  saved; `overlay_tally` reads the flag, not the verdict's words): with
-  less, a call with no cut-out is what the room would have done alone and
-  "fewer" cannot show. With the reference that is 474 s of call. 6 Dec
-  2026 11:42: hot water joined the living room's 2.6-min call with the
-  room 0.01 °C under its target (the buffer attempt above, started on
-  inflated readings); 0 cut-outs against 0.3 read "Overlay helped" and
-  the dashboard said "joined 2 room heat-ups"; now `Too short to judge: 0
-  cut-outs in 3 min of call, 0.3 expected`, out of the tally (cut-outs
-  avoided 7.3 → 7.0, starts 6.3 → 7.0). The activity line says so ("…
-  so fewer could not show; not counted in the overlay's totals").
-  Considered: a call length alone (the 120 s was already there and did not
-  catch 156 s), a deficit near zero (a buffer attempt starts on a room's
-  cut-out while it calls, so its deficit is only the room's state; the
-  expected count already covers 11:42). Heat-ups are always compared: their
-  baseline is not scaled to the call, and their condensing share is a
-  result of its own. Of the five events stored by then only 11:42 changes;
-  the 06:00 heat-up keeps "Overlay helped: 3 cut-outs vs 10" (fixture
-  `tests/fixtures/overlay_events_2026_12_06.json`, rebuilt from the
-  sensor's attributes). **Saving against the old Tado
-  schedule:** 2.5 - 1.1 kWh per window run, plus 0.275 (S1) or 0.5 kWh (S2)
-  on those stops; the expected saving is 2-6.5 kWh a day (central 4).
+- **Overlay verdicts** (`boiler_stats.py`; 2.28.5 after the money
+  analysis of 7 Dec 2026, project doc `claude/hot-water-control-money-verdict-2026-12-07.md`
+  A4; owner, 7 Dec: "Judge efficiency as that's the most important metric.
+  As in money out the door", and to fix the figures). Verdicts: Overlay
+  helped, No better, Worse, Alone, Too short to judge.
+  - **The baseline fits the event** (`compare`, `Profile`,
+    `REFERENCE_PROFILE`, `own_profile`, `baseline_of`). An overlaid event
+    is compared from the moment hot water came on (`compared.from_ts`: the
+    first hot water in a heat-up's window, a buffer attempt's start) to its
+    end, against what the room alone would have done in the call it had
+    from then. A stand-alone heat-up is a profile: a first burn of
+    `first_burn_s` of call to its cut-out, then `cycling_s` of call with
+    `cut_outs` cut-outs, `starts` relights and `no_flame_s` without a flame,
+    spread evenly; never extrapolated past its own call. The reference is
+    the 5 Dec 06:00 living room heat-up (29 min, then 9 cut-outs and 10
+    relights in 54 min: a cut-out every 6 min, 27 min without a flame); it
+    reproduces itself (`Alone: 10 cut-outs (10.0 expected)` on the replay).
+    Where the room was at `from_ts`: a heat-up with a cut-out of its own
+    before it is cycling, entered at the profile's first cut-out whatever
+    the room's own first burn was (the second bedroom's was 15.8 min, the
+    living room's 19-22); one without is in its first burn at the call it
+    had had; a buffer attempt starts at a calling room's cut-out, so a room
+    calling at its start is cycling and one that began to call later starts
+    its own first burn. Counted from `from_ts`: cut-outs of burns ending
+    after it, flames lit at or after it (a burn joined under way is no start
+    of hot water's), call without a flame. An event alone, or with hot water
+    from within `burn_lead_s` of its start and no cut-out before, counts all
+    its burns (a first flame is back-dated before the event's first step).
+    The event keeps its whole figures (`burns`, `cut_outs`, ...) and
+    `compared` (`from_ts`, `call_s`, `cut_outs`, `burns`, `no_flame_s`,
+    saved); `baseline` holds the expected figures over the same call
+    (`cut_outs`, `burns` to 0.1, `no_flame_share`, the profile's
+    `condensing_share`, `source`, `events`, `call_s`, `from_ts`,
+    `cycling`; `minutes_to_target` None: a scaled baseline has no landing,
+    so `worse_late_min` went, and the landing is shown, not judged). A
+    room's own profile needs three stand-alone heat-ups that cycled (two
+    cut-outs or more) among its last five of a similar deficit: every
+    stand-alone heat-up stored by 7 Dec was 1-21 min with no cut-out, and a
+    median of whole short heat-ups is no baseline for a long one (until
+    2.28.5 the living room's own "0 cut-outs" medians were the buffer
+    attempts' baseline: "0 expected"). Why from hot water on, not the whole
+    heat-up scaled to its call: the room's own first burn before hot water
+    came on is the room alone and cannot be credited to the overlay, and a
+    first burn's length is the room's (a whole-call scaling credited the
+    second bedroom's 6 Dec Boost with 2.9 cut-outs against the analysis's
+    1). Why not the room's own history: none of it cycled.
+  - **Compared only when one cut-out is expected** (`comparable`,
+    `MIN_EXPECTED_CUT_OUTS` 1.0 on the figure as shown, to 0.1, and
+    `buffer_min_call_s` of call), heat-ups as buffer attempts (2.28.3 for
+    buffer attempts only): a cycling room needs 343 s of call with the
+    reference, a room in its first burn 29 min. Otherwise `Too short to
+    judge`, in plain words (`too_short_text`, never "0 min of call" or "0
+    expected"): `the room did not call while hot water was on` (`no room
+    called` without one), `the room's call ended within a minute`, `N
+    cut-outs in M min of call, too short for a cut-out without hot water`
+    (0.0 expected), `…, under one cut-out expected without hot water (0.8)`.
+    An event alone reads `Alone: N cut-outs (X expected)`, `(none expected
+    in M min of call)` or `(the call ended within a minute)`.
+  - **Helped needs a real improvement** (`verdict`): at least
+    `verdict_min_cut_outs` (one whole) cut-out fewer than expected and at
+    most `helped_cut_out_frac` (half) of them; worse at least one whole more;
+    else no better. With the half rule and one expected, one fewer follows
+    (an equivalent mutant). The condensing share is shown beside the
+    profile's, `; condensing 17 %, lower than 20 % (not judged)`, never as a
+    gain: the reference's 20 % is a 133-min cycling heat-up's, short
+    heat-ups alone condense 67-100 % (6 Dec 14:51 and 22:52, 7 Dec 14:54),
+    and 7 Dec 06:00 (17 % against 20 %) read "Overlay helped" on it
+    (`helped_condensing_pts` went).
+  - **Attributed to the room that called** (`busiest_room`): a buffer
+    attempt belongs to the room that called longest while the run was on
+    (a tie to the one calling at its start; none calling, the room calling
+    at the start, else the last room seen). 7 Dec 2026 00:13: a run switched
+    on at 23:56:00 at the master bedroom's cut-out, whose valve shut at
+    23:56:01, kept on by the second bedroom 23:59-00:06, read `Too short to
+    judge: 0 cut-outs in 0 min of call, 0 expected` for the master; now
+    the second bedroom, `0 cut-outs in 7 min of call, too short for a
+    cut-out without hot water` (it began to call 3 min in: its first burn).
+  - **The tally** (`overlay_tally`, `counted_events`): the judged, overlaid
+    events, a buffer attempt starting inside an overlaid, judged heat-up of
+    its room counted once, with the heat-up (the same overlay over the same
+    call; until 2.28.5 both could count); cut-outs and starts avoided are
+    expected less counted from hot water on; the kWh is the starts at
+    `kwh_per_start_low`-`high` (0-0.1); condensing minutes are no longer
+    credited (`condensing_min_gained`, `condensing_kwh_per_min`,
+    `condensing_gain` went: no scaled baseline has a condensing share).
+  - **The 14 events stored by 7 Dec 19:40**, judged again by the migration
+    to minor 3 (`tests/fixtures/overlay_store_2026_12_06_07.json`, a
+    2.28.4-shaped Store: the events from the overlay sensor's attributes,
+    the burn records from Roomstat's observer replayed over the pipes, the
+    call log from the zones' heating sensors and the runs; with the call log
+    reaching back to them all):
+
+    | Event | 2.28.4 | 2.28.5 |
+    |---|---|---|
+    | 6 Dec 06:00 living, early run | helped, 3 vs 10 | helped, 2 vs 7.5 from 06:27:59 (45 min) |
+    | 6 Dec 11:42 living, buffer | too short, 0.3 | too short, 3 min, under one (0.4) |
+    | 6 Dec 18:35 second bedroom, Boost | helped, 1 vs 10 | helped, 0 vs 1.0 (6.2 min after its own cut-out) |
+    | 6 Dec 18:53 second bedroom, buffer | too short, 0.8 | helped, 0 vs 1.0; counted with 18:35 |
+    | 6 Dec 23:56 master → second bedroom, buffer | too short, "0 min, 0 expected" | too short, 7 min, its first burn |
+    | 7 Dec 06:00 living, early run | helped, 2 vs 10 | helped, 1 vs 8.8 from 06:22:32 (64 min) |
+    | 7 Dec 07:59 living, buffer | too short, "0 expected" | no better, 1 vs 1.1 |
+    | 7 Dec 09:19 living, after a window | helped, 1 vs 10 | helped, 0 vs 1.1 (6.4 min) |
+    | 7 Dec 09:43 living, buffer | too short, "0 expected" | helped, 0 vs 1.1; counted with 09:19 |
+    | 6 Dec 09:33, 11:15, 14:51, 22:52, 7 Dec 14:54, alone | "0 (baseline 10)" | `Alone: 0 cut-outs (none expected in …)` |
+
+    The tally: 4 events, 33 cut-outs, 34 starts, 1.99 kWh (0.29-3.69) →
+    5 events, 15.5 cut-outs (5.5 + 1.0 + 0.1 + 7.8 + 1.1), 14.8 starts,
+    0.74 kWh (0-1.48); the analysis's realistic 11-17, 12-17 and 0.2-1.0.
+    With the call log pruned (a restart 48 h after 6 Dec 12:00) the same
+    verdicts, 14.7 starts; with none, the 23:56 attempt stays the master
+    bedroom's (`the room did not call while hot water was on`) and 14.6.
+    Without a call log an older heat-up's call before hot water came on is
+    all the time before it (the room is in heat from the event's start), the
+    rest after it, or the call of a buffer attempt of its room that started
+    with the hot water; an event whose saved burn records do not add up to
+    its own count (records pruned after 7 days; 7 Dec 14:54, where a
+    restart counted the burn under way twice) is set against the profile
+    with its own figures from its start. **Known limits** (review of
+    2.28.5): (a) the reference profile rests on one sample of room-only
+    cycling, 5 Dec 06:00: a first burn of 29.0 min (06:01:00-06:30:02),
+    then 9 cut-outs 06:38-07:19, about one every 5.1 min, where the model
+    spreads 9 over 54 min (one every 6: a little low, so conservative);
+    every other recorded room-only episode was throttled and ended by the
+    call (5 Dec 07:38-09:46: 0 cut-outs in about 70 min), which the profile
+    does not model, so a buffer attempt compared during a throttled hold
+    would expect too many (a buffer attempt starts only at a cut-out,
+    evidence of cycling). (b) What an overlay leaves behind after its event
+    is not charged: 7 Dec 06:00 claims 7.8 cut-outs avoided where the
+    analysis says about 4, as the 62.6-min reheat left the cylinder full
+    and the living room's hold then cut out four times after the event
+    ended (07:59, 08:05, 08:14, 08:32; 5 Dec's had none; blaming them on
+    the overlay is itself one sample against one), worth 0-0.38 kWh
+    (about 3.8 starts at 0-0.1). The smallest fix would charge the room's
+    own cut-outs for about 60 min after an overlaid heat-up ends (expected
+    0, while the room still calls and no other event covers them): a new
+    rule, not built. (c) The baseline is rounded to 0.1 before it is
+    compared: 0.95 expected counts as 1.0 avoided, at most +0.05 an event.
+    Rejected: the whole heat-up
+    scaled to its call (above); the room's own history alone (none
+    cycled); judging the condensing share against a scaled baseline.
+  - **Saving against the old Tado schedule** (`run_saving`,
+    `window_saving_kwh` 0.83, `window_saving_low_kwh` 0.33,
+    `window_saving_high_kwh` 1.33 in `BoilerStatsConfig`): each scheduled
+    run (anchor, early, join) that counts as a reheat earns one window's
+    estimate; anything else nothing, **the weekly full cycle included**
+    (review of 2.28.5, MINOR 1: it was credited the window less its own
+    cycling tail, 0.83 - 3 = -2.2 kWh, as 2.28.4 booked 1.4 less it; the
+    window figure is already net of a Tado window's tail, so that counted
+    the cycling twice, and the full cycle is extra heat on purpose, for
+    hygiene: it claims nothing). No run, day or week saving is negative:
+    every run's is 0 or more, and a day's is floored at 0 when read (a day
+    2.28.4 saved negative), so the card and the sensors never read a
+    negative amount (`TestTheFullCycle`).
+    Derivation (analysis A2): Tado's 75-min windows cycled the cylinder to
+    its thermostat three times a day, tails of 2.0-3.5 kWh of gas each (mean
+    2.7, 19-22 starts a day); a later run must supply the heat a tail
+    stored (+6.3 °C at the taps, about 1.65 kWh of gas a window) and 50-90 %
+    of the tail's pipe heat warmed the house in winter, so 0.2-0.6 kWh net a
+    window, plus the starts (19 × 0.01-0.03 kWh) and a cooler cylinder's
+    lower standing loss (0.1-0.2 kWh a day): 1-3.5 kWh a day; the
+    hot-water-attributable gas of the Tado day (13-14 kWh) against 6 Dec
+    (8.7) gives 3-4 net. The analysis's verdict, 1-4 kWh a day, central 2.5
+    (7-27 p, central 17 p), over three windows: 0.83 (0.33-1.33) a run. On
+    the runs of 6 and 7 Dec (06:27 early, 14:00 anchor, 20:45 join; 06:22
+    early, 14:00 anchor, 21:00 anchor) that gives 2.49 kWh a day (0.99-3.99).
+    Until 2.28.5 a run earned 2.5 - 1.1 = 1.4 kWh (`HotWaterConfig.baseline_tail_kwh`
+    / `baseline_tail_credit_kwh`, gone) plus 0.275 for an S1 stop or 0.5 for
+    S2 (`s1_saving_kwh` / `s2_saving_kwh`, gone): 4.7 kWh on 6 Dec, 4.2 a
+    day otherwise, about 33 p a day against the analysis's 7-24 p: a whole
+    tail's net credited to every run, and the S1/S2 gas counted twice (the
+    window figure is already what shorter runs save). The meter cannot
+    confirm any of it (its daily noise is ±5 kWh; 50 days per arm). The
+    sensor (`gas_saving_today`, state and unit unchanged) says so in its
+    attributes: `estimate` true, `basis`, `kwh_low` / `kwh_high` and
+    `week_kwh_low` / `week_kwh_high` beside `week_kwh`, `pounds` and
+    `week_pounds` (all move only with the state: no extra rows). Rejected:
+    a measured hot-water-attributable gas against a fixed Tado-day baseline
+    (the analysis's other option): draws are not measured and the model
+    splits joint burns ±30 %, so it would be no less an estimate.
 - **Entities** (four devices: Roomstat hot water, Roomstat boiler, Roomstat
   gas, Roomstat): the water heater `water_heater.roomstat_hot_water` (its
   `phase`, `next_run_at`, `run_first_burn_min`, `warnings` attributes are
@@ -3947,7 +4165,18 @@ below come from the pipe recordings of 4-5 Dec 2026
   min` is worked out in the card from `run_first_burn_started_at` (falling
   back to `run_first_burn_min`), and a full cycle is named from the moment its
   run starts from `run_full_cycle` (`Full cycle · switching on`, `Full cycle ·
-  9 min`; `test_card_status.py`). `CARD_VERSION` stays 1.6.0.
+  9 min`; `test_card_status.py`). `CARD_VERSION` stays 1.6.0. The overlay's
+  last event (`overlay_last`, and each of its `events`) since 2.28.5: `cut_outs`
+  and `burns` are what the verdict compared (from `compared_from`, over
+  `compared_call_min`), the pair to `baseline_cut_outs` / `baseline_burns`
+  (the expected figures over that call), `event_cut_outs` / `event_burns`
+  the whole event's, `judged`, and `counted` (in the tally; a buffer attempt
+  counted with its heat-up is not); they change only with a new event (a
+  buffer attempt's `counted` turns false when the heat-up it falls inside
+  closes after it: the new event is that heat-up). The
+  Heating insights dashboard draws `cut_outs` against `baseline_cut_outs`
+  per event: with 2.28.4's attributes 7 Dec 06:00 would have read 2 against
+  8.8 where 1 was compared.
 - **Repairs:** pipe sensors silent, commands failing (calls that could not be
   sent, three in a row (`consecutive_command_failures`; forgotten, fifth
   review MINOR 2, once the zone reads available again and the controller
@@ -4123,12 +4352,37 @@ below come from the pipe recordings of 4-5 Dec 2026
   events' times, 14:24 replayed, the recorded days, the wait from the
   flame-out, and through the real manager an S3 stop, an S2 stop, an
   overtake before the command, a hand-back not sent, a buffer start at a
-  room's cut-out, a call ending of no command); `tests/test_overlay_verdicts.py`
-  (the rule and its edges, new events, the five stored events of 6 Dec
-  migrated, the tally and the sensors, and a Store payload shaped as
-  2.28.2's `to_store` wrote it). After the review: a tick never confirms,
-  reports alone do, the reviewer's `case_stagnant`, and the known limit of
-  a late overtake (`TestKnownLimitAnOvertakeLateAfterThePeak`).
+  room's cut-out, a call ending of no command). After the review: a tick
+  never confirms, reports alone do, the reviewer's `case_stagnant`, and the
+  known limit of a late overtake (`TestKnownLimitAnOvertakeLateAfterThePeak`).
+  2.28.5: `tests/test_overlay_verdicts.py` (rewritten: the rule and its
+  edges, 343 s for a cycling room, the plain words of a "Too short", new
+  buffer attempts, the attribution (7 Dec 00:13, a tie, none calling), the
+  14 stored events of 6-7 Dec in a 2.28.4-shaped Store
+  (`tests/fixtures/overlay_store_2026_12_06_07.json`, built by
+  `/home/claude/hotwater_review/r2285/build_fixture.py`) judged again with
+  the call log, a pruned one and none, each event's share of the tally,
+  the burn records gone, the savings re-based, the migration once, a
+  downgrade's keys, the 2.28.2 save of five events, and the sensors:
+  tallies, the last events' `compared_*`, the gas saving's range; after
+  the review: `TestTheFullCycle` (a full-cycle day and a week with one,
+  a negative day saved by 2.28.4 read as 0, no run or sensor negative) and
+  `TestAMigrationThatCannotFail` (3,000 random corruptions of events,
+  records, calls, runs and days migrate without raising and keep the day
+  totals, meter readings, calibration and call log exactly; one bad event
+  kept as saved and the 13 others judged; an event whose judging raises;
+  a run that cannot be re-based));
+  `tests/test_boiler_stats.py`'s overlay classes (a heat-up joined after
+  its own cut-out, helped / no better / worse at one whole cut-out and the
+  half rule, condensing never judged and a lower share said so, hot water
+  from the start and a back-dated first flame, the landing not judged, the
+  own profile from heat-ups that cycled, `TestProfile`, the tally from hot
+  water on with a buffer attempt counted once, the window saving and its
+  range); `tests/test_hotwater_buffer_after_reheat.py` (the room-end hold
+  shown while the attempt is judged, the minute rounded up);
+  `tests/test_hotwater_review.py` (Tado loading after Roomstat logs no
+  overlay-sensor warning, a lasting one warned once and again after a
+  fix, control unchanged inside the grace).
 
 ## Brand assets
 
@@ -4313,7 +4567,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.4; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.5; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

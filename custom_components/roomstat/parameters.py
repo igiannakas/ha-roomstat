@@ -1294,11 +1294,6 @@ class HotWaterConfig:
         last m minutes of the reheat from empty on 5 Dec 13:00 (upper bound,
         the gap curve; kWh against minutes).  stored_kwh_lower_factor: the
         temperature-basis lower bound is about 0.55 times these.
-    baseline_tail_kwh / baseline_tail_credit_kwh: the saving figures
-        compare with the old schedule's three 75-min windows.  A window's
-        cycling tail burned 2.5 kWh of gas (mean of 4-5 Dec, range
-        2.0-3.5); about 1.1 kWh of it is heat the tail stored, which the
-        next run must now supply.
     """
 
     anchors: tuple[str, str, str] = ("07:00", "14:00", "21:00")
@@ -1365,8 +1360,6 @@ class HotWaterConfig:
         (25, 2.08), (30, 2.63), (40, 4.02), (58.5, 7.60),
     )
     stored_kwh_lower_factor: float = 0.55
-    baseline_tail_kwh: float = 2.5
-    baseline_tail_credit_kwh: float = 1.1
 
 
 @dataclass(frozen=True)
@@ -1393,30 +1386,53 @@ class BoilerStatsConfig:
     it; 240 s leaves 60 s over that for a tick that comes late (2.28.3;
     until then 180 s counted from the peak, and the 14:00 run's
     cut-out of 6 Dec 2026, seen 69 s after its peak, was settled as not
-    known 9 s before its ending came).  The baseline is the median of the room's
-    last ``baseline_events`` stand-alone heat-ups whose starting deficit
-    was within ``baseline_deficit_tol_c`` of this one, needing
-    ``baseline_min_events`` of them, else the 5 Dec 2026 06:00 living room
-    reference.  ``target_reached_c`` / ``minutes_to_target_cap_min``: the
-    landing is the time until the room is within 0.1 °C of the target,
-    watched for at most 240 min.  Verdicts: helped when cut-outs are at most
-    ``helped_cut_out_frac`` of the baseline (and fewer), or condensing is up
-    ``helped_condensing_pts`` with no more cut-outs; worse on more cut-outs
-    or a landing ``worse_late_min`` later; a buffer attempt (which has no
-    heat-up of its own) is judged against the baseline's cut-outs per call
-    hour and needs ``buffer_min_call_s`` of call to say anything.
+    known 9 s before its ending came).  ``target_reached_c`` /
+    ``minutes_to_target_cap_min``: the landing is the time until the room is
+    within 0.1 °C of the target, watched for at most 240 min (shown; since
+    2.28.5 never judged: a baseline scaled to the event has no landing).
+
+    The baseline (2.28.5, ``boiler_stats.Profile``): what a stand-alone
+    heat-up does, as a first burn and then cycling, scaled to the event's own
+    call time from the moment hot water came on.  The 5 Dec 2026 06:00 living
+    room heat-up is the reference profile; a room with ``baseline_min_events``
+    stand-alone heat-ups of its own that cycled (at least two cut-outs),
+    among its last ``baseline_events`` whose starting deficit was within
+    ``baseline_deficit_tol_c`` of this one, has its own profile.  Verdicts:
+    an overlaid event is compared only when its baseline expects at least
+    one cut-out (``boiler_stats.MIN_EXPECTED_CUT_OUTS``) in at least
+    ``buffer_min_call_s`` of call; helped when its cut-outs are at least
+    ``verdict_min_cut_outs`` (one whole cut-out) fewer than expected and at
+    most ``helped_cut_out_frac`` of them, worse when at least one whole
+    cut-out more, else no better.  The condensing share is shown, never
+    judged.
 
     The estimate of what the overlay saved: each start avoided costs between
     ``kwh_per_start_low`` and ``kwh_per_start_high`` (unsettled: hypothesis
-    C1), and each condensing burner minute gained is worth
-    ``condensing_kwh_per_min`` x ``condensing_gain`` (about 8 points of
-    efficiency at 0.11 kWh a minute).
+    C1).  Condensing minutes are not credited since 2.28.5 (a baseline
+    scaled to a short call has no condensing share of its own: short
+    heat-ups alone condense 67-100 %, the reference 20 %).
 
-    The saving against the old schedule (design 5.5): a stop on the first
-    burn's already-full or efficient rule saves ``s1_saving_kwh`` (0.2-0.35
-    per full-cylinder run, 10:45 and 14:02) or ``s2_saving_kwh`` (0.33-0.70
-    for the efficient point), the gas after it that the cut-out would have
-    burned.  ``run_gas_tail_s``: a run's gas is counted this long after its
+    The saving against the old schedule (2.28.5, the money analysis of 7 Dec
+    2026, project doc ``claude/hot-water-control-money-verdict-2026-12-07.md``,
+    A2): each scheduled run (anchor, early or join) that counts as a reheat
+    stands in for one of Tado's three 75-min windows a day and saves
+    ``window_saving_kwh`` (0.83: 2.5 kWh a day, the
+    analysis's central estimate, over three windows), between
+    ``window_saving_low_kwh`` (0.33: 1 kWh a day) and
+    ``window_saving_high_kwh`` (1.33: 4 kWh a day).  The physics of the
+    removed tails gives 0.2-0.6 kWh net a window (2.0-3.5 kWh of tail gas,
+    less the 1.65 kWh of gas the next run must supply for the heat the tail
+    stored and the 50-90 % of the pipe heat that warmed the house), plus
+    19 starts a day at 0.01-0.03 kWh and 0.1-0.2 kWh a day of standing loss
+    from a cooler cylinder: 1-3.5 kWh a day; the hot-water-attributable gas
+    of the Tado day against 6 Dec gives 3-4.  Until 2.28.5 a run was
+    credited 2.5 - 1.1 = 1.4 kWh plus 0.275 (S1) or 0.5 (S2), 4.2-4.7 kWh a
+    day, which credited a whole tail's net to every run and the S1/S2 gas
+    twice.  The weekly full cycle claims nothing (extra heat on purpose,
+    for hygiene; the window figure is already net of a window's tail, so
+    its own tail charged against it counted that cycling twice and booked
+    0.83 - 3 = -2.2 kWh).  No run, day or week saving is ever negative.
+    ``run_gas_tail_s``: a run's gas is counted this long after its
     stop (the valve closes within a minute or two; the flame stays lit).
 
     Retention (the Store): burn records ``keep_burns_days``, daily
@@ -1438,15 +1454,13 @@ class BoilerStatsConfig:
     target_reached_c: float = 0.1
     minutes_to_target_cap_min: float = 240.0
     helped_cut_out_frac: float = 0.5
-    helped_condensing_pts: float = 0.10
-    worse_late_min: float = 15.0
+    verdict_min_cut_outs: float = 1.0
     buffer_min_call_s: float = 120.0
     kwh_per_start_low: float = 0.0
     kwh_per_start_high: float = 0.1
-    condensing_kwh_per_min: float = 0.11
-    condensing_gain: float = 0.08
-    s1_saving_kwh: float = 0.275
-    s2_saving_kwh: float = 0.5
+    window_saving_kwh: float = 0.83
+    window_saving_low_kwh: float = 0.33
+    window_saving_high_kwh: float = 1.33
     run_gas_tail_s: float = 120.0
     keep_burns_days: int = 7
     keep_days: int = 400

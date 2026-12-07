@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.4-blue)
+![Version](https://img.shields.io/badge/version-2.28.5-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -759,19 +759,26 @@ and **Roomstat hot water** devices):
   everything else on the meter, so do not read it while the gas hob is on.
   Control never uses the scale.
 - **A verdict on every room heat-up and buffer attempt**, with and without
-  hot water, against the room's last five alone: `Overlay helped: 3 cut-outs
-  vs 10, condensing 45 % vs 20 %`, `No better` or `Worse`. A room with fewer
-  than three heat-ups of its own is compared with the living room's on 5 Dec
-  2026 (11 burns, 10 cut-outs, 20 % condensing). A buffer attempt whose call
-  is too short to expect even one cut-out reads `Too short to judge` and is
-  left out of the tally. A running tally counts the
+  hot water. From the moment hot water came on, the cut-outs are set against
+  what the room alone would have done in the same call time: the living
+  room's heat-up of 5 Dec 2026 (a first burn of 29 minutes, then a cut-out
+  every 6 minutes), or the room's own once it has three heat-ups alone that
+  cycled. `Overlay helped: 1 cut-out vs 8.8 expected` needs at least one
+  whole cut-out fewer; `No better` or `Worse` otherwise. The condensing share
+  is shown, not judged. An event whose call is too short to expect even one
+  cut-out reads `Too short to judge` and is left out of the tally. A buffer
+  attempt belongs to the room that called longest while it ran, and one
+  inside a heat-up of that room is counted once. A running tally counts the
   cut-outs and starts avoided and estimates the kWh.
 - **Recorder load.** The day's counters change only when a burn has ended
   (not on every pipe report), and the water heater's fast-moving attributes
   are held for 5 minutes, because Home Assistant records a row for any
   attribute change.
 - **Gas saving today** compares with three 75-minute Tado windows a day. It
-  is an estimate.
+  is an estimate, not a measurement: 0.83 kWh for each scheduled run (2.5
+  kWh a day), with its range (`kwh_low`, `kwh_high`: 1 to 4 kWh a day) in
+  the attributes. The weekly full cycle claims nothing, and the saving is
+  never negative.
 
 ## Schedule
 

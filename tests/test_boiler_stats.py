@@ -996,6 +996,31 @@ class Room:
         b.run(400.0)
         self.lines += b.s.take_lines()
 
+    def joined(self, cycles: int, *, first_min=20.0, burn_min=3.0, pause_s=150.0,
+               cond_ret=45.0, hot_water=True, deficit=None, target=20.0):
+        """The room's first burn of ``first_min`` to a cut-out, then hot water
+        on (a buffer or early run) and ``cycles`` burns that cut out, then a
+        last one the call ends.  Each cycle is 7.5 min of call (3-min burns,
+        150-s pauses): the reference expects 1.25 cut-outs in it.  With a
+        ``deficit`` the room starts that far under ``target`` and lands."""
+        b = self.b
+        room_c = None if deficit is None else target - deficit
+        b.sample(0.0, calling={self.name})
+        self.mode("heat", room_c=room_c, target_c=None if deficit is None else target)
+        b.run(60.0)
+        b.burn(first_min, ret=cond_ret, pause_s=None)
+        b.sample(0.0, hw=hot_water)
+        b.run(pause_s - 30.0)
+        for _ in range(cycles):
+            b.burn(burn_min, ret=cond_ret, pause_s=pause_s)
+            b.run(pause_s - 30.0)
+        b.burn(burn_min, ret=cond_ret, ended_by="call", pause_s=pause_s)
+        b.sample(0.0, calling=set(), hw=False)
+        self.mode("hold", room_c=None if deficit is None else target,
+                  target_c=None if deficit is None else target)      # landed
+        b.run(400.0)
+        self.lines += b.s.take_lines()
+
 
 class TestOverlayEvents:
     def test_the_recorded_morning_is_a_stand_alone_event(self):
@@ -1011,8 +1036,10 @@ class TestOverlayEvents:
         assert 0.15 <= e.condensing_share <= 0.25                 # about 20 % (+-5)
         assert e.longest_burn_s == pytest.approx(29.0 * 60, abs=90.0)
         assert e.mean_burn_s == pytest.approx(312.0, abs=45.0)
-        assert e.verdict == "Alone: 10 cut-outs (baseline 10)"
+        assert e.verdict == "Alone: 10 cut-outs (10.0 expected)"
         assert e.baseline["source"] == "reference"
+        # The reference profile gives back the reference heat-up itself.
+        assert e.baseline["cut_outs"] == 10.0 and e.baseline["burns"] == 11.0
         assert e.minutes_to_target is None                        # the recording has no room reading
 
     def test_the_morning_event_ends_with_the_mode_and_the_burn(self):
@@ -1025,7 +1052,9 @@ class TestOverlayEvents:
         e = early[0]
         assert e.overlaid and abs(e.start_ts - utc(4, 12, 59, 36)) < 5.0
         assert e.overlay_start_ts is not None and e.overlay_start_ts < utc(4, 13, 0)
-        assert e.verdict.startswith("Overlay helped: 2 cut-outs vs 10")
+        # Hot water from the start of a 20-min call: 1.2 cut-outs expected
+        # (2.28.4: "Overlay helped: 2 cut-outs vs 10").
+        assert e.verdict.startswith("No better: 2 cut-outs vs 1.2 expected")
 
     def test_the_lines_the_replay_made(self):
         stats = new_stats()
@@ -1042,48 +1071,110 @@ class TestOverlayEvents:
             stats.on_sample(step.view, step.events, step.zones, False, None)
             lines += stats.on_room("living", step.now, mode, False, None, None)
         lines += stats.take_lines()
-        assert lines == ["living heat-up alone: 10 cut-outs (baseline 10)"]
+        assert lines == ["living heat-up alone: 10 cut-outs (10.0 expected)"]
 
     def test_a_heat_up_helped_by_the_overlay(self):
         stats = new_stats()
         living = Room(Bench(stats, utc(10, 6, 0)))
-        living.heat_up(3, hot_water=True, cond_ret=45.0)
+        living.joined(1, cond_ret=45.0)
         (e,) = stats.events()
-        assert e.overlaid and e.cut_outs == 3 and e.burns == 4
-        assert e.verdict == "Overlay helped: 3 cut-outs vs 10, condensing 100 % vs 20 %"
+        assert e.overlaid and e.cut_outs == 2 and e.burns == 3        # the whole event
+        assert e.compared == {"from_ts": e.overlay_start_ts, "call_s": 900.0, "cut_outs": 1,
+                              "burns": 2, "no_flame_s": 540.0}     # from hot water on
+        assert e.baseline["cycling"] is True and e.baseline["cut_outs"] == 2.5
+        assert e.verdict == ("Overlay helped: 1 cut-out vs 2.5 expected; condensing 100 %, "
+                             "higher than 20 % (not judged)")
         assert living.lines == [
-            "Living room heat-up with hot water: 3 cut-outs vs 10 alone, condensing 100 % vs "
-            "20 %: overlay helped"]
+            "Living room heat-up with hot water: 1 cut-out from hot water on against 2.5 "
+            "expected without it in 15 min of call; condensing 100 %, higher than 20 % (not "
+            "judged): overlay helped"]
 
-    def test_a_heat_up_the_overlay_did_not_help(self):
+    def test_fewer_but_not_by_half_is_no_better(self):
         living = Room()
-        living.heat_up(9, hot_water=True, cond_ret=58.0)
+        living.joined(2, cond_ret=58.0)
         (e,) = living.b.s.events()
-        assert e.verdict == "No better: 9 cut-outs vs 10"
-        assert "overlay" not in living.lines[0] and living.lines[0].endswith(": no better")
+        assert e.verdict == ("No better: 2 cut-outs vs 3.8 expected; condensing 0 %, lower "
+                             "than 20 % (not judged)")
+        assert living.lines[0].endswith(": no better")
 
     def test_a_heat_up_the_overlay_made_worse(self):
         living = Room()
-        living.heat_up(13, hot_water=True, cond_ret=58.0)
+        living.joined(6, burn_min=1.0, pause_s=60.0, cond_ret=58.0)
         (e,) = living.b.s.events()
-        assert e.verdict == "Worse: 13 cut-outs vs 10"
+        assert e.verdict.startswith("Worse: 6 cut-outs vs 4.7 expected")
         assert living.lines[0].endswith(": worse")
 
-    def test_condensing_alone_can_help(self):
+    def test_less_than_one_whole_cut_out_more_is_no_better(self):
         living = Room()
-        living.heat_up(10, hot_water=True, cond_ret=45.0)
+        living.joined(4, burn_min=1.0, pause_s=60.0, cond_ret=58.0)
+        assert living.b.s.events()[0].verdict.startswith("No better: 4 cut-outs vs 3.3")
+
+    def test_condensing_never_earns_helped(self):
+        """2.28.4: "Overlay helped: 10 cut-outs vs 10, condensing 100 % vs
+        20 %".  The condensing share is shown, never judged."""
+        living = Room()
+        living.joined(3, cond_ret=45.0)
         (e,) = living.b.s.events()
-        assert e.verdict == "Overlay helped: 10 cut-outs vs 10, condensing 100 % vs 20 %"
+        assert e.condensing_share == 1.0
+        assert e.verdict.startswith("No better: 3 cut-outs vs 5.0 expected")
 
-    def test_condensing_up_with_more_cut_outs_is_not_helped(self):
+    def test_a_lower_condensing_share_is_said_to_be_lower(self):
         living = Room()
-        living.heat_up(11, hot_water=True, cond_ret=45.0)
-        assert living.b.s.events()[0].verdict.startswith("Worse")
+        living.joined(0, cond_ret=58.0)
+        (e,) = living.b.s.events()
+        assert e.verdict == ("Overlay helped: 0 cut-outs vs 1.2 expected; condensing 0 %, "
+                             "lower than 20 % (not judged)")
 
-    def test_half_the_baseline_cut_outs_is_helped(self):
+    def test_one_whole_cut_out_fewer_and_at_most_half_is_helped(self):
+        for cycles, word in ((0, "Overlay helped"), (1, "Overlay helped"), (2, "No better")):
+            living = Room()
+            living.joined(cycles, cond_ret=58.0)
+            assert living.b.s.events()[0].verdict.startswith(word), cycles
+
+    def test_hot_water_from_the_start_is_compared_from_the_start(self):
+        """No cut-out before hot water came on: the room was still in its
+        first burn, and every burn of the event is the comparison's."""
         living = Room()
-        living.heat_up(5, hot_water=True, cond_ret=58.0)
-        assert living.b.s.events()[0].verdict.startswith("Overlay helped: 5 cut-outs vs 10")
+        b = living.b
+        b.sample(0.0, calling={living.name}, hw=True)
+        living.mode("heat")
+        b.run(60.0)
+        b.burn(40, ended_by="cut_out")
+        b.run(120.0)
+        b.burn(3, ended_by="call", pause_s=150.0)
+        b.sample(0.0, calling=set(), hw=False)
+        living.mode("hold")
+        b.run(400.0)
+        (e,) = b.s.events()
+        assert e.baseline["cycling"] is False
+        assert e.compared["cut_outs"] == 1 and e.compared["burns"] == 2
+        assert e.compared["from_ts"] == e.start_ts
+        # 47 min of call: the first cut-out at 29, then 18 min cycling.
+        assert e.baseline["cut_outs"] == pytest.approx(round(1 + 9 * (e.call_s - 1740) / 3240, 1))
+
+    def test_a_back_dated_first_flame_is_the_events_own(self):
+        """The first flame is back-dated to its climb and can come before the
+        event's first step: an event compared from its start counts it."""
+        living = Room()
+        b = living.b
+        b.sample(0.0, calling={living.name})
+        living.mode("heat")
+        b.flow, b.ret = 62.0, 45.0
+        b.sample(30.0, events=[boiler.BurnerEvent(b.now - 60.0, KIND.FLAME_ON)])
+        b.run(30 * 60.0)
+        b.sample(30.0, events=[boiler.BurnerEvent(b.now, KIND.FLAME_OUT, peak_flow_c=62.0,
+                                                  burn_s=31 * 60.0)], flow=40.0, ret=39.0)
+        b.ended("cut_out")
+        b.run(30.0)
+        b.burn(3, ended_by="call", pause_s=150.0)
+        b.sample(0.0, calling=set())
+        living.mode("hold")
+        b.run(400.0)
+        (e,) = b.s.events()
+        assert e.burns == 2 and b.s.records()[0].start_ts < e.start_ts
+        assert e.compared["from_ts"] == e.start_ts
+        assert (e.compared["burns"], e.compared["cut_outs"]) == (2, 1)
+        assert e.verdict == "Alone: 1 cut-out (2.7 expected)"
 
     def test_hot_water_for_less_than_five_minutes_is_not_an_overlay(self):
         living = Room()
@@ -1270,92 +1361,97 @@ class TestLanding:
         living.mode("hold", room_c=19.4, target_c=18.0)           # a lower preset
         assert b.s.events()[0].minutes_to_target is None
 
-    def test_a_later_landing_is_worse(self):
-        stats = new_stats()
-        for i in range(3):                                        # three own stand-alone events
-            living = Room(Bench(stats, utc(10 + i, 6, 0)))
-            living.mode("heat", room_c=19.2, target_c=20.0)
-            living.b.sample(0.0, calling={living.name})
-            living.b.burn(3, ended_by="call")
-            living.mode("hold", room_c=20.0, target_c=20.0)
-            living.b.run(600.0)
-        assert [e.baseline["source"] for e in stats.events()] == ["reference"] * 3
-        base_minutes = [e.minutes_to_target for e in stats.events()]
-        assert all(m is not None and m < 6 for m in base_minutes)
-        late = Room(Bench(stats, utc(14, 6, 0)))
-        late.b.sample(0.0, calling={late.name}, hw=True)
-        late.mode("heat", room_c=19.2, target_c=20.0)
-        late.b.burn(3, ended_by="call")
-        late.b.run(360.0)
-        late.mode("hold", room_c=19.5, target_c=20.0)
-        late.b.run(30 * 60.0)
-        late.mode("hold", room_c=19.95, target_c=20.0)
-        e = stats.events()[-1]
-        assert e.baseline["source"] == "own" and e.overlaid
-        assert e.minutes_to_target > 30
-        assert e.verdict == "Worse: landed 43 min later, 4 cut-outs vs 10" or \
-            e.verdict.startswith("Worse")
+    def test_a_later_landing_is_shown_not_judged(self):
+        """A baseline scaled to the event has no landing (2.28.5): the
+        minutes to target are kept on the event, never in the verdict."""
+        living = Room()
+        b = living.b
+        b.sample(0.0, calling={living.name}, hw=True)
+        living.mode("heat", room_c=19.2, target_c=20.0)
+        b.burn(3, ended_by="call")
+        b.run(360.0)
+        living.mode("hold", room_c=19.5, target_c=20.0)
+        b.run(30 * 60.0)
+        living.mode("hold", room_c=19.95, target_c=20.0)
+        (e,) = b.s.events()
+        assert e.minutes_to_target > 30 and e.baseline["minutes_to_target"] is None
+        assert "landed" not in e.verdict and "later" not in e.verdict
 
 
 class TestBaseline:
-    def seeded(self, count, cut_outs=6, deficit=0.8):
+    """A room's own profile: three stand-alone heat-ups that cycled."""
+
+    def seeded(self, count, cut_outs=6, deficit=0.8, first_min=10.0):
         stats = new_stats()
         for i in range(count):
             living = Room(Bench(stats, utc(1 + i, 6, 0)))
-            living.heat_up(cut_outs, deficit=deficit)
+            living.joined(cut_outs - 1, first_min=first_min, hot_water=False, deficit=deficit)
         return stats
+
+    def joined_event(self, stats, deficit=0.8, day=20):
+        living = Room(Bench(stats, utc(day, 6, 0)))
+        living.joined(1, first_min=10.0, deficit=deficit)
+        return stats.events()[-1]
 
     def test_fewer_than_three_own_events_use_the_reference(self):
         stats = self.seeded(2)
-        living = Room(Bench(stats, utc(20, 6, 0)))
-        living.heat_up(2, hot_water=True, deficit=0.8)
-        e = stats.events()[-1]
+        e = self.joined_event(stats)
         assert e.baseline["source"] == "reference" and e.baseline["events"] == 2
-        assert e.baseline["cut_outs"] == REFERENCE["cut_outs"]
-        assert {k: e.baseline[k] for k in REFERENCE} == REFERENCE
+        assert e.baseline["longest_burn_s"] == 1740.0
 
-    def test_three_own_events_are_the_baseline(self):
+    def test_three_own_events_are_the_profile(self):
         stats = self.seeded(3)
-        living = Room(Bench(stats, utc(20, 6, 0)))
-        living.heat_up(2, hot_water=True, deficit=0.8)
-        e = stats.events()[-1]
+        own = stats.events()[0]
+        e = self.joined_event(stats)
         assert e.baseline["source"] == "own" and e.baseline["events"] == 3
-        assert e.baseline["cut_outs"] == 6 and e.baseline["burns"] == 7
-        assert e.verdict.startswith("Overlay helped: 2 cut-outs vs 6")
+        assert e.baseline["longest_burn_s"] == own.longest_burn_s       # the first burn
+        # Its cycling: 5 cut-outs and 6 relights in its call after the first
+        # burn; this event has 15 min of cycling call, capped at its own.
+        cycling_s = own.call_s - own.longest_burn_s
+        assert e.baseline["cut_outs"] == round(5 * min(900.0, cycling_s) / cycling_s, 1)
 
-    def test_the_median_of_the_last_five(self):
-        stats = new_stats()
-        for i, cuts in enumerate([20, 20, 4, 6, 8, 10, 12]):
-            Room(Bench(stats, utc(1 + i, 6, 0))).heat_up(cuts, deficit=0.8)
-        living = Room(Bench(stats, utc(20, 6, 0)))
-        living.heat_up(3, hot_water=True, deficit=0.8)
-        e = stats.events()[-1]
-        assert e.baseline["events"] == 5 and e.baseline["cut_outs"] == 8        # 4 6 8 10 12
+    def test_stand_alone_heat_ups_that_never_cycled_are_no_profile(self):
+        """Every stand-alone heat-up stored by 7 Dec 2026 was 1-20 min with
+        no cut-out: they say nothing about cycling."""
+        stats = self.seeded(4, cut_outs=1)
+        assert self.joined_event(stats).baseline["source"] == "reference"
 
     def test_only_events_of_a_similar_deficit_count(self):
         stats = self.seeded(4, deficit=1.6)
-        living = Room(Bench(stats, utc(20, 6, 0)))
-        living.heat_up(2, hot_water=True, deficit=0.8)
-        assert stats.events()[-1].baseline["source"] == "reference"
-        living2 = Room(Bench(stats, utc(21, 6, 0)))
-        living2.heat_up(2, hot_water=True, deficit=1.4)
-        assert stats.events()[-1].baseline["source"] == "own"
+        assert self.joined_event(stats, deficit=0.8).baseline["source"] == "reference"
+        assert self.joined_event(stats, deficit=1.4, day=21).baseline["source"] == "own"
 
-    def test_overlaid_events_and_other_rooms_are_not_a_baseline(self):
+    def test_overlaid_events_and_other_rooms_are_not_a_profile(self):
         stats = new_stats()
         for i in range(3):
-            Room(Bench(stats, utc(1 + i, 6, 0))).heat_up(6, hot_water=True, deficit=0.8)
+            Room(Bench(stats, utc(1 + i, 6, 0))).joined(5, first_min=10.0)
         for i in range(3):
-            Room(Bench(stats, utc(5 + i, 6, 0)), "Study").heat_up(6, deficit=0.8)
-        living = Room(Bench(stats, utc(20, 6, 0)))
-        living.heat_up(2, hot_water=True, deficit=0.8)
-        assert stats.events()[-1].baseline["source"] == "reference"
+            Room(Bench(stats, utc(5 + i, 6, 0)), "Study").joined(5, first_min=10.0,
+                                                                  hot_water=False)
+        assert self.joined_event(stats, deficit=None).baseline["source"] == "reference"
 
     def test_unknown_deficits_take_any_event(self):
         stats = self.seeded(3, deficit=None)
-        living = Room(Bench(stats, utc(20, 6, 0)))
-        living.heat_up(2, hot_water=True)
-        assert stats.events()[-1].baseline["source"] == "own"
+        assert self.joined_event(stats, deficit=None).baseline["source"] == "own"
+
+
+class TestProfile:
+    def test_the_reference_profile_is_the_5_dec_morning(self):
+        p = S.REFERENCE_PROFILE
+        assert (p.first_burn_s, p.cycling_s, p.cut_outs, p.starts) == (1740.0, 3240.0, 9.0, 10.0)
+        assert p.no_flame_s == pytest.approx(27 * 60)
+        assert p.cut_outs_by(83 * 60) == 10.0 and p.starts_by(83 * 60) == 11.0
+
+    def test_the_first_burn_then_cycling(self):
+        p = S.REFERENCE_PROFILE
+        assert p.cut_outs_by(1739.0) == 0.0 and p.cut_outs_by(1740.0) == 1.0
+        assert p.starts_by(0.0) == 0.0 and p.starts_by(1.0) == 1.0
+        assert p.cut_outs_by(1740.0 + 360.0) == pytest.approx(2.0)      # one every 6 min
+
+    def test_never_extrapolated_past_its_own_call(self):
+        p = S.REFERENCE_PROFILE
+        assert p.cut_outs_by(10 * 3600.0) == 10.0 and p.starts_by(10 * 3600.0) == 11.0
+        assert p.no_flame_by(10 * 3600.0) == pytest.approx(27 * 60)
 
 
 REFERENCE = S.REFERENCE_BASELINE
@@ -1371,47 +1467,38 @@ class TestReference:
 class TestTally:
     def run_events(self, specs):
         stats = new_stats()
-        for i, (cuts, hot_water, ret) in enumerate(specs):
-            Room(Bench(stats, utc(1 + i, 6, 0))).heat_up(cuts, hot_water=hot_water, cond_ret=ret)
+        for i, (cycles, hot_water, ret) in enumerate(specs):
+            Room(Bench(stats, utc(1 + i, 6, 0))).joined(cycles, hot_water=hot_water,
+                                                       cond_ret=ret)
         return stats
 
-    def test_cut_outs_and_starts_avoided(self):
-        stats = self.run_events([(3, True, 58.0), (5, True, 58.0), (9, False, 58.0)])
+    def test_cut_outs_and_starts_avoided_from_hot_water_on(self):
+        stats = self.run_events([(1, True, 58.0), (2, True, 58.0), (3, False, 58.0)])
         tally = stats.overlay_tally(utc(10, 0, 0))
         assert tally["events"] == 2                               # the stand-alone one is not overlaid
-        assert tally["cut_outs_avoided"] == (10 - 3) + (10 - 5)
-        assert tally["starts_avoided"] == (11 - 4) + (11 - 6)
-        assert tally["estimate"] is True
+        assert tally["cut_outs_avoided"] == pytest.approx((2.5 - 1) + (3.8 - 2))
+        assert tally["starts_avoided"] == pytest.approx((2.8 - 2) + (4.2 - 3))
+        assert tally["estimate"] is True and "condensing_min_gained" not in tally
 
     def test_the_tally_can_be_negative(self):
-        stats = self.run_events([(14, True, 58.0), (12, True, 58.0)])
+        stats = new_stats()
+        Room(Bench(stats, utc(1, 6, 0))).joined(8, burn_min=1.0, pause_s=60.0)
         tally = stats.overlay_tally(utc(10, 0, 0))
-        assert tally["cut_outs_avoided"] == (10 - 14) + (10 - 12)
-        assert tally["starts_avoided"] < 0
+        assert tally["cut_outs_avoided"] < 0 and tally["starts_avoided"] < 0
         assert tally["kwh_low"] <= tally["kwh"] <= tally["kwh_high"] and tally["kwh"] < 0.0
 
-    def test_the_kwh_estimate_is_a_range(self):
-        stats = self.run_events([(3, True, 58.0)])
+    def test_the_kwh_estimate_is_the_starts_only(self):
+        """Condensing minutes are not credited (2.28.5)."""
+        stats = self.run_events([(1, True, 45.0)])
         tally = stats.overlay_tally(utc(10, 0, 0))
-        assert tally["starts_avoided"] == 7.0
-        per_min = 0.11 * 0.08
-        assert tally["kwh_low"] == pytest.approx(tally["condensing_min_gained"] * per_min, abs=0.01)
-        assert tally["kwh_high"] == pytest.approx(0.7 + tally["condensing_min_gained"] * per_min,
-                                                  abs=0.01)
-        assert tally["kwh_low"] <= tally["kwh"] <= tally["kwh_high"]
-
-    def test_condensing_minutes_gained_are_worth_eight_points(self):
-        stats = self.run_events([(3, True, 45.0)])
-        tally = stats.overlay_tally(utc(10, 0, 0))
-        e = stats.events()[0]
-        gained = (1.0 - 0.20) * 4 * e.mean_burn_s / 60.0
-        assert tally["condensing_min_gained"] == pytest.approx(gained, abs=0.1)
-        assert tally["kwh_low"] == pytest.approx(gained * 0.11 * 0.08, abs=0.02)
+        assert tally["starts_avoided"] == pytest.approx(0.8)
+        assert tally["kwh_low"] == 0.0 and tally["kwh_high"] == pytest.approx(0.08)
+        assert tally["kwh"] == pytest.approx(0.04)
 
     def test_since_limits_the_tally(self):
-        stats = self.run_events([(3, True, 58.0), (5, True, 58.0)])
+        stats = self.run_events([(1, True, 58.0), (2, True, 58.0)])
         later = stats.overlay_tally(utc(10, 0, 0), since=utc(2, 0, 0))
-        assert later["events"] == 1 and later["cut_outs_avoided"] == 5
+        assert later["events"] == 1 and later["cut_outs_avoided"] == pytest.approx(1.8)
         assert stats.overlay_tally(utc(10, 0, 0), since=utc(9, 0, 0))["events"] == 0
 
     def test_an_empty_tally_is_zero(self):
@@ -1428,8 +1515,68 @@ class TestTally:
         stats.on_run_summary(summary("buffer", start, b.now, "buffer_failed"))
         b.run(200.0)
         (e,) = stats.events()
-        assert e.verdict.startswith("Too short to judge")
+        assert e.verdict == ("Too short to judge: 0 cut-outs in 1 min of call, under one "
+                             "cut-out expected without hot water (0.2)")
         assert stats.overlay_tally(b.now)["events"] == 0
+
+    def test_a_short_heat_up_with_hot_water_is_too_short_to_judge(self):
+        """6 Dec 2026 18:35 as 2.28.4 judged it: a 24-min Boost read "1
+        cut-out vs 10 alone".  A heat-up whose call from hot water on
+        expects under one cut-out is not compared."""
+        living = Room()
+        b = living.b
+        b.sample(0.0, calling={living.name}, hw=True)
+        living.mode("heat")
+        b.run(60.0)
+        b.burn(15, ended_by="call")
+        b.sample(0.0, calling=set(), hw=False)
+        living.mode("hold")
+        b.run(400.0)
+        (e,) = b.s.events()
+        assert e.overlaid and not e.judged
+        assert e.verdict == ("Too short to judge: 0 cut-outs in 18 min of call, too short for "
+                             "a cut-out without hot water")
+        assert b.s.overlay_tally(b.now)["events"] == 0
+
+    def test_a_buffer_attempt_inside_a_heat_up_is_counted_once(self):
+        stats = new_stats()
+        living = Room(Bench(stats, utc(10, 6, 0)))
+        b = living.b
+        b.sample(0.0, calling={living.name})
+        living.mode("heat")
+        b.run(60.0)
+        b.burn(20, pause_s=None)
+        b.sample(0.0, hw=True)
+        start = b.now
+        b.run(120.0)
+        b.burn(6, ended_by="call", pause_s=150.0)
+        b.sample(0.0, calling=set(), hw=False)
+        stats.on_run_summary(summary("buffer", start, b.now, "room_call_ended"))
+        living.mode("hold")
+        b.run(400.0)
+        heat, buffer = sorted(stats.events(), key=lambda e: e.kind, reverse=True)
+        assert heat.kind == "heatup" and buffer.kind == "buffer"
+        assert heat.judged and buffer.judged
+        assert heat.compared["call_s"] == buffer.compared["call_s"]
+        tally = stats.overlay_tally(b.now)
+        assert tally["events"] == 1
+        assert tally["cut_outs_avoided"] == heat.baseline["cut_outs"]
+
+    def test_a_buffer_attempt_counts_when_its_heat_up_is_not_judged(self):
+        heat = S.OverlayEvent(
+            room="a", kind="heatup", start_ts=0.0, end_ts=1000.0, overlaid=True,
+            overlay_start_ts=100.0, deficit_c=1.0, burns=1, cut_outs=0, longest_burn_s=60.0,
+            mean_burn_s=60.0, call_s=100.0, no_flame_s=0.0, condensing_share=1.0,
+            minutes_to_target=None, gas_kwh=0.1, baseline={"cut_outs": 0.5, "burns": 1.0},
+            verdict="Too short to judge: x", judged=False)
+        buffer = dataclasses.replace(heat, kind="buffer", start_ts=100.0, judged=True,
+                                     baseline={"cut_outs": 1.2, "burns": 1.2},
+                                     verdict="Overlay helped: x")
+        assert S.counted_events([heat, buffer]) == [buffer]
+        assert S.counted_events([dataclasses.replace(heat, judged=True), buffer]) == \
+            [dataclasses.replace(heat, judged=True)]
+        other_room = dataclasses.replace(buffer, room="b")
+        assert len(S.counted_events([dataclasses.replace(heat, judged=True), other_room])) == 2
 
 
 class TestBufferEvents:
@@ -1454,20 +1601,21 @@ class TestBufferEvents:
         assert e.kind == "buffer" and e.overlaid and e.room == "Living room"
         assert e.deficit_c == pytest.approx(0.5)
         assert e.verdict.startswith("Overlay helped: 0 cut-outs vs ")
-        assert "expected for that call" in stats.take_lines()[0]
+        assert "without it in" in stats.take_lines()[0]
 
-    def test_a_buffer_attempt_that_cycled_as_much_was_no_better(self):
+    def test_a_buffer_attempt_is_set_against_the_cycling(self):
+        """It starts at a calling room's cut-out: the room alone was cycling,
+        one cut-out every 6 min with the reference (9 in 54 min)."""
         stats = self.attempt(cut_outs=3, minutes=30.0)
         (e,) = stats.events()
-        expected = e.baseline["cut_outs"]
-        assert expected == pytest.approx(10 * e.call_s / (83 * 60), abs=0.1)
-        assert e.verdict.startswith(("No better", "Worse", "Overlay helped"))
+        assert e.baseline["cycling"] is True
+        assert e.baseline["cut_outs"] == pytest.approx(round(9 * e.call_s / 3240.0, 1))
+        assert e.baseline["burns"] == pytest.approx(round(10 * e.call_s / 3240.0, 1))
 
-    def test_the_buffer_baseline_is_scaled_to_the_call(self):
+    def test_the_buffer_baseline_has_no_landing(self):
         stats = self.attempt(cut_outs=0, minutes=12.0)
         e = stats.events()[0]
         assert e.baseline["minutes_to_target"] is None
-        assert e.baseline["cut_outs"] == round(10 * e.call_s / (83 * 60), 1)
         assert e.minutes_to_target is None
 
     def test_the_room_is_the_one_calling(self):
@@ -1548,15 +1696,19 @@ class TestRuns:
         assert stats.gas_between(start, start + 600.0) == pytest.approx(
             stats.gas_between(start, start + 600.0, scaled=False) * 1.2)
 
-    @pytest.mark.parametrize("reason,extra", [
-        ("already_full", 0.275), ("efficient", 0.5), ("cut_out", 0.0), ("cap", 0.0)])
-    def test_a_window_run_saves_its_tail_less_the_credit(self, reason, extra):
+    @pytest.mark.parametrize("reason", ["already_full", "efficient", "cut_out", "cap"])
+    def test_a_window_run_saves_one_window_whatever_its_stop(self, reason):
+        """2.28.5: one window's estimate, 0.83 kWh (0.33-1.33), whatever
+        stopped it: the S1/S2 extras (0.275 / 0.5 until 2.28.5) counted gas
+        the window figure already holds."""
         stats, b = self.make()
         start = b.now
         b.burn(6, hw=True)
         stats.on_run_summary(summary("anchor", start, start + 400.0, reason))
         b.run(200.0)
-        assert stats.today(b.now).hw_saving_kwh == pytest.approx(2.5 - 1.1 + extra)
+        day = stats.today(b.now)
+        assert day.hw_saving_kwh == pytest.approx(0.83)
+        assert (day.hw_saving_low_kwh, day.hw_saving_high_kwh) == pytest.approx((0.33, 1.33))
 
     @pytest.mark.parametrize("kind", ["early", "join"])
     def test_early_and_joined_runs_are_windows_too(self, kind):
@@ -1564,7 +1716,7 @@ class TestRuns:
         start = b.burn(5, hw=True)
         stats.on_run_summary(summary(kind, start, start + 300.0, "cut_out"))
         b.run(200.0)
-        assert stats.today(b.now).hw_saving_kwh == pytest.approx(1.4)
+        assert stats.today(b.now).hw_saving_kwh == pytest.approx(0.83)
 
     @pytest.mark.parametrize("kind", ["buffer", "manual", "arrival", "vacation_return",
                                       "timed", "outside"])
@@ -1591,7 +1743,11 @@ class TestRuns:
         b.run(200.0)
         assert stats.today(b.now).hw_saving_kwh == 0.0
 
-    def test_a_full_cycle_gives_the_credit_back_with_its_tail(self):
+    def test_a_full_cycle_claims_nothing(self):
+        """Review of 2.28.5, MINOR 1: a full cycle was credited the window
+        less its own cycling tail (here 0.83 - 2.65 = -1.8 kWh).  It claims
+        nothing: extra heat on purpose, and the window figure is already net
+        of a Tado window's tail."""
         stats, b = self.make()
         start = b.now
         b.burn(15, hw=True, pause_s=None)                         # the first burn
@@ -1601,9 +1757,9 @@ class TestRuns:
         stop = b.now - 60.0
         stats.on_run_summary(summary("full_cycle", start, stop, "full_cycle_done"))
         b.run(200.0)
-        tail = 6 * 0.78 * 17.0 * 3 / 60
-        assert stats.today(b.now).hw_saving_kwh == pytest.approx(1.4 - tail, rel=0.05)
-        assert stats.today(b.now).hw_saving_kwh < 0.0
+        day = stats.today(b.now)
+        assert (day.hw_saving_kwh, day.hw_saving_low_kwh, day.hw_saving_high_kwh) == (0, 0, 0)
+        assert stats.runs()[0]["saving_kwh"] == 0.0
 
     def test_the_saving_lands_on_the_day_the_run_stopped(self):
         stats, b = self.make()
@@ -1611,7 +1767,7 @@ class TestRuns:
         start = b.burn(5, hw=True)
         stats.on_run_summary(summary("anchor", start, start + 300.0, "cut_out"))
         b.run(200.0)
-        assert stats.day("2026-12-10").hw_saving_kwh == pytest.approx(1.4)
+        assert stats.day("2026-12-10").hw_saving_kwh == pytest.approx(0.83)
         assert stats.day("2026-12-11").hw_saving_kwh == 0.0
 
     def test_a_summary_that_never_stopped_is_ignored(self):
@@ -1626,7 +1782,8 @@ class TestRuns:
         stats.on_run_summary(summary("anchor", start, start + 300.0, "efficient"))
         b.run(200.0)
         (run,) = stats.runs()
-        assert run["saving_kwh"] == pytest.approx(1.9) and run["done"] is True
+        assert run["saving_kwh"] == pytest.approx(0.83) and run["done"] is True
+        assert (run["saving_low_kwh"], run["saving_high_kwh"]) == pytest.approx((0.33, 1.33))
         assert run["kind"] == "anchor" and run["gas_kwh"] > 0
 
 
@@ -1714,7 +1871,7 @@ class TestStore:
         again.on_sample(boiler.ObserverView(b.now, 40.0, 38.0, None, False, None, None, False),
                         [], frozenset(), False, None)
         assert again.runs()[0]["done"] is True
-        assert again.today(b.now).hw_saving_kwh == pytest.approx(1.4)
+        assert again.today(b.now).hw_saving_kwh == pytest.approx(0.83)
 
     def test_times_from_the_future_are_not_taken_back(self):
         b = self.busy()
@@ -1805,7 +1962,7 @@ class TestMigration:
 
     def test_the_current_version(self):
         assert (S.STORE_KEY, S.STORE_VERSION, S.STORE_MINOR_VERSION) == \
-            ("roomstat.boiler_stats", 1, 2)
+            ("roomstat.boiler_stats", 1, 3)
 
     def test_1_0_gains_the_saving_fields(self):
         data = S.migrate_store(1, 0, self.v10())
@@ -1829,7 +1986,7 @@ class TestMigration:
 
     def test_the_current_version_is_left_alone(self):
         data = self.busy_store()
-        assert S.migrate_store(1, 1, data) == data
+        assert S.migrate_store(1, 3, data) == data
 
     def busy_store(self):
         return {"days": {"2026-12-05": {"saving_kwh": 2.0}}, "runs": [{"saving_kwh": 1.0}]}
@@ -1869,16 +2026,22 @@ class TestConfig:
         assert (cfg.keep_burns_days, cfg.keep_days, cfg.keep_events, cfg.keep_runs_days) == \
             (7, 400, 200, 60)
         assert cfg.kwh_per_start_low == 0.0 and cfg.kwh_per_start_high == 0.1
-        assert cfg.condensing_kwh_per_min * cfg.condensing_gain == pytest.approx(0.0088)
+        assert (cfg.helped_cut_out_frac, cfg.verdict_min_cut_outs) == (0.5, 1.0)
 
-    def test_the_tail_numbers_are_the_hot_water_configs(self):
-        hw = parameters.HotWaterConfig()
-        assert (hw.baseline_tail_kwh, hw.baseline_tail_credit_kwh) == (2.5, 1.1)
+    def test_the_window_saving_is_the_money_analysis(self):
+        """2.5 kWh a day (1-4) over three windows: 0.83 (0.33-1.33) a run."""
+        cfg = parameters.BoilerStatsConfig()
+        assert 3 * cfg.window_saving_kwh == pytest.approx(2.5, abs=0.02)
+        assert 3 * cfg.window_saving_low_kwh == pytest.approx(1.0, abs=0.02)
+        assert 3 * cfg.window_saving_high_kwh == pytest.approx(4.0, abs=0.01)
         assert parameters.GasModelConfig().price_p_per_kwh == 6.84
 
-    def test_the_s1_and_s2_savings_are_inside_the_designs_ranges(self):
-        cfg = parameters.BoilerStatsConfig()
-        assert 0.2 <= cfg.s1_saving_kwh <= 0.35 and 0.33 <= cfg.s2_saving_kwh <= 0.70
+    def test_the_old_figures_are_gone(self):
+        cfg, hw = parameters.BoilerStatsConfig(), parameters.HotWaterConfig()
+        for name in ("s1_saving_kwh", "s2_saving_kwh", "helped_condensing_pts",
+                     "worse_late_min", "condensing_kwh_per_min", "condensing_gain"):
+            assert not hasattr(cfg, name)
+        assert not hasattr(hw, "baseline_tail_kwh") and not hasattr(hw, "baseline_tail_credit_kwh")
 
     def test_the_config_is_frozen(self):
         with pytest.raises(dataclasses.FrozenInstanceError):
