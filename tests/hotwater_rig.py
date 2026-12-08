@@ -30,7 +30,7 @@ from collections.abc import Callable
 
 import tests.ha_harness  # noqa: F401  (installs the stub Home Assistant)
 from tests.ha_harness import require_loop_safe
-from tests.hotwater_replay import recording
+from tests.hotwater_replay import DAY_FIXTURE, recording
 from tests.tado_plant import Clock
 from tests.test_repairs import _install_stubs as _install_repairs_stubs
 
@@ -652,19 +652,22 @@ class Rig:
         await self.hass.settle()
 
     # -- the recorded day ----------------------------------------------------
-    async def replay(self, start: float, end: float, *, outside: bool = True) -> None:
+    async def replay(self, start: float, end: float, *, outside: bool = True,
+                     fixture: str = DAY_FIXTURE) -> None:
         """Feed the recorded pipes from ``start`` to ``end`` through the
         manager (``start`` already built; the rig's clock is at ``start``).
 
-        Every recorded report, the living room's regulator modes, every zone's
+        Every recorded report, the rooms' regulator modes (the living room's,
+        or every room's where the fixture has ``room_modes``), every zone's
         heating % and (``outside``) the old schedule's windows arrive as the
         events HA would fire, with the 60-s tick between them."""
-        rec = recording(60.0)
+        rec = recording(60.0, fixture)
         events: list[tuple[float, int, str, object]] = []
         for t, kind, value in rec.reports:
             events.append((t, 1, "pipe", (kind, value)))
-        for t, mode in rec.living_modes:
-            events.append((t, 0, "mode", mode))
+        for room, rows in _room_modes(rec).items():
+            for t, mode in rows:
+                events.append((t, 0, "mode", (room, mode)))
         for room, (times, values) in rec._zones.items():
             for t, v in zip(times, values, strict=True):
                 events.append((t, 0, "zone", (room, v)))
@@ -680,7 +683,7 @@ class Rig:
             if kind == "pipe":
                 self.hass.emit(FLOW if payload[0] == "f" else RETURN, payload[1])
             elif kind == "mode":
-                self.room_mode("living", payload)
+                self.room_mode(*payload)
             elif kind == "zone":
                 self.hass.emit(self.rooms[payload[0]].heating, str(payload[1]))
             else:
@@ -688,10 +691,11 @@ class Rig:
             await self.hass.settle()
         await self.advance_to(end)
 
-    def prime_recording(self, start: float, *, outside: bool = True) -> None:
+    def prime_recording(self, start: float, *, outside: bool = True,
+                        fixture: str = DAY_FIXTURE) -> None:
         """The states at ``start`` of the recorded day (no events): the pipes'
-        last reports, the zones, the living room's mode, the old window."""
-        rec = recording(60.0)
+        last reports, the zones, the rooms' modes, the old window."""
+        rec = recording(60.0, fixture)
         last = {"f": None, "r": None}
         for t, kind, value in rec.reports:
             if t <= start:
@@ -704,13 +708,22 @@ class Rig:
             times, values = rec._zones[name]
             i = bisect_right(times, start) - 1
             self.hass.put(self.rooms[name].heating, str(values[i] if i >= 0 else 0))
-        mode = None
-        for t, m in rec.living_modes:
-            if t <= start:
-                mode = m
-        if mode is not None:
-            self.room_mode("living", mode, silent=True)
+        for room, rows in _room_modes(rec).items():
+            mode = None
+            for t, m in rows:
+                if t <= start:
+                    mode = m
+            if mode is not None:
+                self.room_mode(room, mode, silent=True)
         if outside:
             self.outside = rec.call_at(start)
             self._show_heater(emit=False)
 
+
+def _room_modes(rec) -> dict[str, list]:
+    """Each room's recorded regulator modes: the fixture's ``room_modes``,
+    or the living room's alone (the 4-5 Dec recording)."""
+    modes = rec.data.get("room_modes")
+    if isinstance(modes, dict):
+        return modes
+    return {"living": rec.living_modes}

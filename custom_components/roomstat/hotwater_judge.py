@@ -51,7 +51,20 @@ heat for ``buffer_room_end_hold_s`` (240 s, longer than one Tado cloud
 poll, so a single 0 poll does not end it): its job is done.  The hold's
 start (``room_end_since``) is saved with the judge; a save without it starts
 the hold at the first step after the restart.  S3 (a cut-out with hot water on: the
-cylinder takes no more), S4 and S5 apply as to any run.
+cylinder takes no more), S4 and S5 apply as to any run, but for a cut-out that
+follows the room's load going (2.28.6, :func:`room_left_before`): when no
+watched zone calls and the last one stopped calling (or its Roomstat room
+shut its valve) at least ``buffer_room_gone_min_s`` (30 s) and at most
+``buffer_room_gone_s`` (180 s) before the flame-out was seen,
+the cut-out is the room's valve closing on a boiler modulated for two loads,
+not a full cylinder.  The run then ends as the room's call ending
+(``ROOM_CALL_ENDED``: no reheat, no lockout), and a buffer attempt still
+being judged ends as "the room's call ended", not as a failure.  8 Dec 2026:
+the second bedroom's Boost ended (its regulator left heat at 04:53:09, the
+zone's heating % read 0 at 04:53:39), the flow climbed 67.2 -> 68.2 °C and
+the boiler cut out, seen at 04:54:53, 105 s and 74 s later; it was booked as
+a reheat with the lockout, and the 06:30 anchor's early start was held off
+by its 90-minute gap.
 
 A full cycle skips S1-S3 and carries on through the cycling.  It is complete
 at the earlier of (a) the cut-out of the burn that follows a pause of 5 min
@@ -158,6 +171,29 @@ STOP_MODES = ("adaptive", "efficient", "conservative", "cut_out")
 # sweep (a 10-s grid) saw it hold.  A reading beyond the line for no longer
 # than one report spacing does not break the 60-s hold of rule S2.
 EFFICIENT_FLICKER_S = 20.0
+
+
+def room_left_before(cut_out_ts: float, load_left_ts: float | None, window_s: float,
+                     min_s: float = 0.0) -> float | None:
+    """Seconds from the room's load going to a cut-out seen at
+    ``cut_out_ts``, when that is at least ``min_s`` and at most ``window_s``
+    (the cut-out followed the load going, late enough for the valve to have
+    caused it); None otherwise.
+
+    ``load_left_ts``: when the last watched zone stopped calling, or its
+    Roomstat room shut its valve (the controller's; None while a zone still
+    calls, or when no load went).  A cut-out seen before the load went, or
+    at the same moment (the order is not known: one step showed both), is
+    one with the load on, as since 2.28.1; so is one seen less than
+    ``min_s`` after it (``buffer_room_gone_min_s``: a valve answers its
+    command 6-13 s late and takes about 1.5 min to close, so a cut-out seen
+    sooner was under way before the load went).  A window of 0 or less
+    turns the rule off."""
+    if (load_left_ts is None or not _finite(load_left_ts) or not _finite(cut_out_ts)
+            or not _finite(window_s) or window_s <= 0 or not _finite(min_s)):
+        return None
+    after = cut_out_ts - load_left_ts
+    return after if 0.0 < after and max(0.0, min_s) <= after <= window_s else None
 
 
 @dataclass
@@ -291,6 +327,11 @@ class RunJudge:
         self._fit_c: float | None = None
         # A buffer run: since when no watched zone has called (None: one calls).
         self._room_end_since: float | None = None
+        # A buffer run's cut-out read as the room's load going (2.28.6): the
+        # seconds from the load going to it, for the stop's line.  The run
+        # stops at that step, so it is not saved.
+        self.room_left_s: float | None = None
+        self._load_left_ts: float | None = None
         # The outcome.
         self._reason: StopReason | None = None
         self._stopped_ts: float | None = None
@@ -352,7 +393,8 @@ class RunJudge:
 
     def update(self, view: ObserverView, events: list[BurnerEvent], *,
                hot_water_only: bool, zone_unknown: bool = False,
-               pause_points: Sequence[tuple[float, float]] | None = None) -> StopReason | None:
+               pause_points: Sequence[tuple[float, float]] | None = None,
+               load_left_ts: float | None = None) -> StopReason | None:
         """Take one step: the observer's picture, the events since the last
         step, and whether no room is calling.  Returns the reason the run
         stops now (and every time after), else None.
@@ -365,11 +407,18 @@ class RunJudge:
 
         ``pause_points``: the observer's ``pause_points()``, read when a
         flame lights after a pause with no room calling, for the store fit.
+
+        ``load_left_ts``: when the room's load went (the controller's: the
+        last watched zone stopped calling, or its Roomstat room shut its
+        valve), given only while no zone calls.  A buffer run's cut-out seen
+        at most ``buffer_room_gone_s`` after it ends the run as the room's
+        call ending, not S3 (:func:`room_left_before`).
         """
         if self._reason is not None:
             return self._reason
         now = view.ts
         self._last_ts = now
+        self._load_left_ts = load_left_ts
         if self._pause_open and (not hot_water_only or zone_unknown):
             self._room_in_pause = True
         if (self._first_on_ts is None and view.lit and view.flame_on_ts is not None
@@ -479,11 +528,24 @@ class RunJudge:
         if event.ended_by == ENDED_BY_CALL:
             return StopReason.CALL_ENDED
         if event.ended_by == ENDED_BY_CUT_OUT and not self._cut_out_flagged:
-            return self._cut_out(event.ts)
+            return self._cut_out(event.ts, out_ts=event.flame_out_ts)
         return None
 
-    def _cut_out(self, ts: float) -> StopReason | None:
-        """A burn of the run ended at a cut-out."""
+    def _cut_out(self, ts: float, *, out_ts: float | None = None) -> StopReason | None:
+        """A burn of the run ended at a cut-out (``ts``: the event's time, the
+        flame-out or its ending; ``out_ts``: when the flame-out was seen,
+        where it is not ``ts``).  Only a buffer run's rule below reads
+        ``out_ts``: the full cycle's first cut-out keeps the event's time,
+        as before 2.28.6."""
+        if self.room_buffer and not self.full_cycle:
+            seen = out_ts if out_ts is not None else ts
+            after = room_left_before(seen, self._load_left_ts, self._cfg.buffer_room_gone_s,
+                                     self._cfg.buffer_room_gone_min_s)
+            if after is not None:
+                # The room's valve closed on a boiler modulated for two loads:
+                # the cut-out is the room's going, not a full cylinder.
+                self.room_left_s = after
+                return StopReason.ROOM_CALL_ENDED
         if not self.full_cycle:
             return StopReason.CUT_OUT
         if self._qualified:
@@ -677,16 +739,26 @@ class BufferJudge:
         self._out_awaiting_end = False
         self._verdict = BufferVerdict.PENDING
         self.detail = ""
+        # The attempt ended because the room's load went before its cut-out
+        # (2.28.6): the seconds from the load going to the cut-out.  Set with
+        # the verdict, which ends the run in the same step: not saved.
+        self.room_left_s: float | None = None
+        self._load_left_ts: float | None = None
 
     @property
     def verdict(self) -> BufferVerdict:
         return self._verdict
 
-    def update(self, view: ObserverView, events: list[BurnerEvent]) -> BufferVerdict:
+    def update(self, view: ObserverView, events: list[BurnerEvent], *,
+               load_left_ts: float | None = None) -> BufferVerdict:
+        """``load_left_ts``: as for :meth:`RunJudge.update`.  A cut-out that
+        follows the room's load going is no failure: the attempt ends as "the
+        room's call ended" (``NO_RELIGHT``, ``room_left_s`` set)."""
         if self._verdict is not BufferVerdict.PENDING:
             return self._verdict
         cfg = self._cfg
         now = view.ts
+        self._load_left_ts = load_left_ts
         for event in events:
             if event.kind is BurnerEventKind.FLAME_ON:
                 if self.relight_ts is None:
@@ -724,6 +796,12 @@ class BufferJudge:
 
     def _failed(self, out_ts: float) -> BufferVerdict:
         assert self.relight_ts is not None
+        left = room_left_before(out_ts, self._load_left_ts, self._cfg.buffer_room_gone_s,
+                                self._cfg.buffer_room_gone_min_s)
+        if left is not None:
+            self.room_left_s = left
+            return self._set(BufferVerdict.NO_RELIGHT,
+                             f"the room's call ended {left:.0f} s before a cut-out")
         after = max(0.0, out_ts - self.relight_ts)
         if after <= self._cfg.buffer_judge_s:
             return self._set(BufferVerdict.FAILED,

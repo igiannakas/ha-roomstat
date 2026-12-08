@@ -1025,8 +1025,9 @@ class BoilerObserverConfig:
         ``converged_gap_c`` and the flow is not rising ``rising_c_per_min``.
     cutout_peak_c / cutout_drop_c / cutout_gap_c: the fast flame-out
         (``likely_cut_out``): the flow peaked at ``cutout_peak_c`` or more,
-        the next report is ``cutout_drop_c`` or more lower, and the gap is
-        under ``cutout_gap_c``.  Caught 40 of the 42 cut-outs of 4-5 Dec,
+        a report is ``cutout_drop_c`` or more lower, the gap is under
+        ``cutout_gap_c``, and the flow fell fast (``cutout_fall_c``, below).
+        Caught 40 of the 42 cut-outs of 4-5 Dec,
         19-50 s after the peak; the boiler cuts out at about 69 °C (peaks
         68.3-70.9).  At 02:55:35 on 5 Dec the flow touched 68.3 °C on a
         modulation step ten minutes before the real cut-out, with a gap of
@@ -1035,6 +1036,20 @@ class BoilerObserverConfig:
         5 Dec: 20 and 60 s, the flow holding within 0.6 °C of its peak for a
         minute).  A burn is labelled a cut-out only when its flow reached
         ``cutout_peak_c``.
+    cutout_fall_c / cutout_fall_s: the fast flame-out also needs the flow
+        ``cutout_fall_c`` or more below the highest value it held in the
+        last ``cutout_fall_s`` (2.28.6): a cut-out drops the flow at once, a
+        burning boiler's sag near the cut-out temperature does not.  8 Dec
+        2026 07:04:32: a sag of 0.34 °C/min over 4 min (steps 0.69 and
+        0.625, the flame on, the gap 7.5 °C) was read as a cut-out; its last
+        30 s held 67.875, a fall of 0.625.  The other 74 fast flame-outs
+        recorded on 4-8 Dec (real cut-outs) fell 1.00 °C or more over their
+        last 30 s; any window of 20-45 s with a fall of 0.7-0.9 °C reads
+        every recording the same (at 50 s the sag's earlier report, 49.6 s
+        before, would count).  0.8 and 30 s leave 0.175 °C over the sag and
+        0.2 under the smallest real fall.  With no report inside the window
+        the value held at its start is the last report, good to the 0.6 °C
+        publish delta.
     underway_gap_c / underway_flow_c / underway_fall_c_per_min: at start-up
         only (no state yet), a burn already under way: gap at least
         ``underway_gap_c``, flow at least ``underway_flow_c`` and not
@@ -1095,6 +1110,8 @@ class BoilerObserverConfig:
     cutout_peak_c: float = 67.5
     cutout_drop_c: float = 1.0
     cutout_gap_c: float = 8.0
+    cutout_fall_c: float = 0.8
+    cutout_fall_s: float = 30.0
     underway_gap_c: float = 5.0
     underway_flow_c: float = 58.0
     underway_fall_c_per_min: float = -1.5
@@ -1192,7 +1209,8 @@ class HotWaterConfig:
         no relight in 8 min means the room's call ended.  buffer_lockout_s:
         no buffer attempt for 30 min after a failure (owner, 5 Dec 2026), or
         after a buffer run a cut-out with hot water on ended (the cylinder
-        takes no more; 2.28.1).  A buffer run is not stopped by S1 or S2: it
+        takes no more; 2.28.1), unless the cut-out followed the room's load
+        going (``buffer_room_gone_s``, 2.28.6).  A buffer run is not stopped by S1 or S2: it
         lasts until no room calls, a cut-out, the call ending or the cap.
         buffer_room_end_hold_s: "no room calls" ends a buffer run only once
         no watched zone has called for this long (240 s).  A zone's heating %
@@ -1220,6 +1238,35 @@ class HotWaterConfig:
         lockout only stops repeats across back-to-back episodes.
         buffer_room_stop_guard_s: a room that went from
         heat to coast or stop in the last 3 min is not a trigger.
+        buffer_room_gone_s: a buffer run's cut-out seen at most this long
+        after the room's load went (the last watched zone stopped calling,
+        or its Roomstat room went to coast or stop) with no zone calling is
+        the room's valve closing on a boiler modulated for two loads, not a
+        full cylinder: the run ends as the room's call ending (no reheat, no
+        lockout), and an attempt still being judged is not a failure
+        (2.28.6).  8 Dec 2026: the second bedroom's regulator left heat at
+        04:53:09, its zone read 0 % at 04:53:39 (Roomstat's refresh 30 s
+        after its command), the flow climbed 67.2 -> 68.2 °C and the cut-out
+        was seen at 04:54:53: 105 s and 74 s.  The other recorded cut-outs
+        with no zone calling: 5 Dec 19:42 (no hot water) 2 s and 7 Dec 07:27
+        (an early run, not a buffer run) 48 s after a zone's 0; the ones a
+        full cylinder made with hot water alone (6 Dec 14:24, 7 Dec 14:39)
+        came 97 and 123 min after the last call.  180 s is the stop guard's
+        own figure for the same physics (a cut-out within 3 min of a room's
+        stop is that stop's), 75 s over the 8 Dec case from Roomstat's own
+        command, and under the 240-s hold, so a cut-out late in the hold is
+        still the cylinder's.  0 turns it off.
+        buffer_room_gone_min_s: and at least this long after it (30 s): a
+        cut-out seen sooner was under way before the load went (review of
+        2.28.6, MINOR 3).  A Tado valve answers its command 6-13 s late and
+        takes about 1.5 min to close, the flow must then climb to the cut-out,
+        and the flame-out is seen 20-60 s after the peak.  5 Dec 2026 19:42:
+        the living room's regulator went to coast at 19:42:04 and its zone
+        read 0 % at 19:42:11, but the flow had peaked at 19:41:13 (69.44 °C)
+        and the flame-out was seen at 19:42:13: 9 s and 2 s, a cut-out the
+        valve did not cause.  8 Dec 04:54: 105 s and 74 s.  30 s leaves 21 s
+        over the 5 Dec case from the regulator (28 s from its 0 %) and 44 s
+        under 8 Dec from its 0 % (75 s from the regulator).
 
     Weekly full cycle (owner's decision): full_cycle_weekday (0 Monday,
         6 Sunday), full_cycle_anchor (index into ``anchors``: the 07:00
@@ -1324,6 +1371,8 @@ class HotWaterConfig:
     buffer_lockout_s: float = 1800.0
     buffer_room_stop_guard_s: float = 180.0
     buffer_room_end_hold_s: float = 240.0
+    buffer_room_gone_s: float = 180.0
+    buffer_room_gone_min_s: float = 30.0
     buffer_min_spacing_s: float = 600.0
     zone_unknown_keep_s: float = 600.0
     full_cycle_weekday: int = 6

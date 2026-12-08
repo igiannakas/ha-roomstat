@@ -51,8 +51,12 @@ DAY_FIXTURE = "pipes_2026_12_04_05.json"
 
 
 class Recording:
-    def __init__(self, tick_s: float = TICK_S, fixture: str = DAY_FIXTURE) -> None:
+    def __init__(self, tick_s: float = TICK_S, fixture: str = DAY_FIXTURE,
+                 observer_cfg: parameters.BoilerObserverConfig | None = None,
+                 phase_s: float = 0.0) -> None:
         self.tick_s = tick_s
+        self.observer_cfg = observer_cfg or OBSERVER_CFG
+        self.phase_s = phase_s
         data = json.loads((FIXTURES / fixture).read_text())
         self.data = data
         self.expected = data["expected_burns"]
@@ -75,10 +79,10 @@ class Recording:
         return frozenset(calling)
 
     def _build(self) -> None:
-        obs = boiler.BurnerObserver(OBSERVER_CFG)
+        obs = boiler.BurnerObserver(self.observer_cfg)
         flow = ret = None
         tick_s = self.tick_s
-        next_tick = (self.reports[0][0] // tick_s + 1) * tick_s
+        next_tick = (self.reports[0][0] // tick_s + 1) * tick_s + self.phase_s
 
         def add(now: float, events: list, report: bool) -> None:
             points = obs.pause_points() if any(
@@ -110,7 +114,11 @@ class Recording:
         return any(a <= ts <= b for a, b, _ in self.hot_water_on)
 
 
-@functools.lru_cache(maxsize=4)
-def recording(tick_s: float = TICK_S, fixture: str = DAY_FIXTURE) -> Recording:
-    """The steps at every report and every ``tick_s`` (the manager's 60 s)."""
-    return Recording(tick_s, fixture)
+@functools.lru_cache(maxsize=8)
+def recording(tick_s: float = TICK_S, fixture: str = DAY_FIXTURE,
+              observer_cfg: parameters.BoilerObserverConfig | None = None,
+              phase_s: float = 0.0) -> Recording:
+    """The steps at every report and every ``tick_s`` (the manager's 60 s),
+    the first tick ``phase_s`` after a whole ``tick_s``; ``observer_cfg``: the
+    observer's settings (the defaults when None)."""
+    return Recording(tick_s, fixture, observer_cfg, phase_s)

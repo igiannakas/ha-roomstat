@@ -2941,11 +2941,94 @@ below come from the pipe recordings of 4-5 Dec 2026
   plus `repairs.py`, `diagnostics.py`, `services.yaml`.
 - **The burner observer** (`boiler.py`): flame on when the flow rises at
   least 2.25 °C/min over 60 s. A burn ends in a **cut-out** (fast: flow peak
-  at least 67.5 °C, a drop of at least 1.0 °C, flow - return under 8 °C; it
+  at least 67.5 °C, a drop of at least 1.0 °C, flow - return under 8 °C,
+  and since 2.28.6 a fall of 0.8 °C within 30 s, below; it
   found 40 of 42 cut-outs in the recording) or **by the call** (the return
   overtakes the flow by at least 1.5 °C within 120 s: the demand ended and
   the boiler shut itself). Pipes older than 900 s make the observer stale,
   and the controller falls back (below).
+  - **A slow sag near the cut-out temperature is no cut-out** (2.28.6,
+    `cutout_fall_c` 0.8 °C, `cutout_fall_s` 30 s, `_recent_high`): the fast
+    rule also needs the flow 0.8 °C or more below the highest value it held
+    in the last 30 s (the reports inside the window and the value held at
+    its start, the last report before it). 8 Dec 2026, a buffer run from
+    06:23 with the living room at 100 %: the flow sagged 68.5625 (07:00:43)
+    -> 67.875 (07:03:42) -> 67.25 (07:04:32), 0.34 °C/min over 4 min, the
+    gap 7.5, and the rule read a cut-out at 07:04:32 ("Hot water run ends: a
+    cut-out with hot water on, first burn 35.5 min", hot water handed back,
+    the lockout, a reheat booked). **It was not one** (owner's reading,
+    checked on the raw history): the gap never closed (7.5-10 °C, at least
+    6.6 at every report to 07:12:30), flow and return rose together from
+    07:06:42 (65.56 / 56.94) to 07:12:19 (68.25 / 60.88), which only a flame
+    does, and the sensor node read `firing` from 06:25:53 to 07:12:49 and
+    counted no cut-out until 07:14:49. The dip to 65.56 after 07:05 was the
+    hot water valve shutting behind Roomstat's own hand-back (the return
+    fell 59.75 -> 56.94 with it). The real cut-out came at 07:12:49 (68.25
+    -> 66.375 in 30 s); the observer, out since 07:04:32 and needing a climb
+    of 2.25 °C/min to light again, missed it and lit only the next climb
+    (from 07:14:49, seen 07:15:48). What the
+    false flame-out did: the status read `paused` from 07:04:32 and `idle`
+    from 07:14:42 while the flame burned, the burn was booked as ended at
+    its 07:00:43 peak (the 8 min of flame to 07:12:19 not counted in the
+    burner minutes and gas), and the day's cut-outs held the false one in
+    place of the real one (the same count). The sensors publish each 0.6 °C
+    change, so a sag arrives as 0.6-0.7 °C steps a minute or more apart; a
+    cut-out drops the flow at once. **Measured** on every recording (the
+    six pipe fixtures and the recorder's history of 6 Dec 00:55 - 8 Dec
+    07:59, 75 fast flame-outs, 74 of them real cut-outs, 20 tick phases; scratch `r2286/fast.py`,
+    `probe_b2.py`, `margins.py`): every real cut-out fell 1.00 °C or more
+    over the 30 s before the report that flagged it (on the old 4-5 Dec
+    sensors too; as a single report's step 0.92 or more), the sag 0.625;
+    every report that flagged one was itself 0.92-3.2 °C below the one
+    before it. A window of 20-45 s and a fall of 0.7-0.9 °C read every
+    recording the same (at 50 s the sag's previous report, 49.6 s earlier,
+    enters the window and it fires; at a fall of 0.95 the old sensors' 4
+    Dec 13:30:18 loses its fast flag and is seen 20 s later). 0.8 and 30 s:
+    0.175 °C over the sag, 0.2 under the smallest real fall; 15-20 s of
+    window either side. The rule is the same at every tick phase: with no
+    new report the window can only hold less, so a tick never fires what a
+    report did not. **The difference, everywhere:** 8 Dec 07:04:32 is no
+    flame-out (nor its `cut_out` at 07:06:32), and 07:12:49 is a fast
+    flame-out with its `cut_out` at 07:14:49 (the node's count came at
+    07:14:49.09); every other event of every recording at every phase is
+    identical (`tests/test_cut_out_fall.py`). Why a window and not the
+    report's own step (first built): with no report inside the window the
+    two are the same on the 0.6 °C stream (the flow stayed within the
+    publish delta of the last report until the sample that published), but
+    a finer stream (a smaller publish delta, or the 2.28.0 test's 0.2-0.5
+    °C every 10 s) reports a real cut-out in small steps, which a step rule
+    would miss. Rejected: the 60-s slope on held values (at 07:04:32 it read
+    -1.31 °C/min: the value held 60 s back was the peak reported 4 min
+    earlier, so held values overstate a sag's fall by up to the publish
+    delta); a rate from the peak's report (7 Dec 14:39:07, a real cut-out
+    whose flow held within 0.6 °C of its peak for 2 min, reads 0.53 °C/min,
+    the sag 0.34); relighting a flame-out whose gap stays open (a new rule
+    that would take back events the judges already acted on: the hand-back
+    had gone out); the gap limit (real cut-outs flagged with gaps up to
+    8.06 against the sag's 7.5). A sag still fires if it puts two reports
+    inside 30 s (1.2 °C/min or more); the gap limit still stands.
+    **Known limit, the price (review MINOR 4):** a real cut-out whose flow
+    falls slowly in 0.6 °C publish steps 31 s or more apart is never
+    flagged fast. On synthetic pipes (`r2286_review/synth_b.py`): steps of
+    0.625 °C every 31 s move the flame-out from +62 s to +155 s after the
+    cut-out (its `cut_out` ending from +182 s to +279 s), every 40 s from
+    +80 to +200 s (+200 to +320 s), 0.625-0.75 °C every 60 s from +120 s
+    to +420-480 s (+240 to +540-600 s); and a cut-out the boiler relights
+    before the general flame-out (130 s or more, e.g. 0.625 every 35-45 s
+    with a relight at 150 s) is not seen at all, the two burns merging.
+    Meanwhile: no `likely_cut_out`, so no buffer attempt or early start at
+    it; S3 (and the buffer judge) only at its `ended_by`, the general
+    flame-out + 120 s, or not at all if the boiler relights first (then the
+    cap or the call ends the run); the statistics count one cut-out fewer.
+    Always more heat into the cylinder, never less. No recorded cut-out
+    behaves so (with a real fall of about 1.6 °C/min or more two 0.6 °C
+    reports fall inside 30 s, a fall of 1.2 or more); on the recordings
+    with the fast path off the general flame-out came 0-50 s later (median
+    20 s; `margins2.py`). Not repaired: the 8 Dec statistics as stored (the burn record ending at the
+    sag, the missing 8 min of burner time and gas, the false cut-out in the
+    day's count and in the living room's 06:23 attempt's verdict "1 cut-out
+    against 6.9", the 07:04 buffer run booked as a reheat): the Store is
+    unchanged and they age out.
   - **A pump slosh after a call is no flame** (2.28.3: `relight_guard_s`
     60 s **from the overtake**, and the confirmation; until then 90 s from
     the peak, the fifth review's G, below). A climb that starts at or after
@@ -3297,6 +3380,107 @@ below come from the pipe recordings of 4-5 Dec 2026
   takes no more; no buffer attempt for 30 min`); the call ending (S4); the
   cap (75 min). A cut-out and the room's end in one step is the cut-out.
   Any watched zone calling (another room, or the extra zone) carries it on.
+  **A cut-out right after the room's load went is the room's** (2.28.6,
+  `room_left_before`, `buffer_room_gone_s` 180 s; the controller's
+  `_track_load`, `ControllerInputs.rooms_shut`, the manager's
+  `_room_shut`; `buffer_room_gone_min_s` 30 s, the review's MINOR 3): with
+  no zone calling, a buffer run's cut-out seen 30 to 180 s after the load
+  went ends the run as `ROOM_CALL_ENDED` (not a reheat, no lockout, no store
+  estimate; `_buffer_cut_out_ts` is set, review MINOR 1: the run did end at
+  a cut-out with hot water on, so a "no flame" at the next anchor keeps the
+  words "a buffer run ended at a cut-out at 04:54, so the cylinder may
+  simply be full: if the taps run hot, nothing is wrong", within the 9-h
+  age; words only, nothing else reads it), and an
+  attempt still being judged ends as `no_relight` ("the room's call ended
+  N s before a cut-out"), not as a failure. The line: `Hot water run ends:
+  the room's call ended (Second Bedroom Thermostat stopped calling 105 s
+  before a cut-out: the room's valve closing, not a full cylinder), first
+  burn 20.5 min`. When the load went: the step at which the last calling
+  zone stopped calling, or, if earlier, the moment its Roomstat room went
+  to coast or stop from another mode (the regulator commands the valve
+  shut; the cloud's heating % follows 30 s to 3 min later), so a zone
+  whose room shut its valve within the window no longer counts as calling
+  for this rule whatever its % shows; past the window the % is believed (a
+  valve that kept heating after its off does show, the lost-off check's
+  evidence). A zone that left because its sensor stopped reading
+  (`zones_unknown`) is no valve closing. A cut-out seen before the load
+  went, or at the same step (the order is not known), is the cylinder's,
+  as since 2.28.1, and so is one seen less than 30 s after it: a Tado valve
+  answers its command 6-13 s late and takes about 1.5 min to close, the
+  flow must climb to the cut-out, and the flame-out is seen 20-60 s after
+  the peak. **The lower bound's evidence:** 5 Dec 2026 19:42 (the evening
+  fixture), the living room's regulator went to coast at 19:42:04 and its
+  zone read 0 % at 19:42:11, but the flow had peaked at 19:41:13 (69.44 °C)
+  and the flame-out was seen at 19:42:13.3: 9 s and 2 s, a cut-out the
+  valve did not cause (the review replayed it as `room_call_ended` at tick
+  phase 11; live, the manager steps on the shut and the zone event, so it
+  would have been one at every phase); with the bound it stays
+  `buffer_failed` at every phase. 8 Dec 04:54: 105 s from the regulator,
+  74 s from the 0 %. 30 s leaves 21 s over 5 Dec from the regulator (28 s
+  from its 0 %) and 44 s under 8 Dec from its 0 % (75 s from the
+  regulator). Only buffer runs: an anchor, early or join run stops at its
+  first cut-out as before, and the full cycle's first cut-out keeps the
+  event's own time (an unflagged one: its ending, the flame-out + 120 s;
+  review MINOR 5: only the buffer-run rule reads `flame_out_ts`). **Evidence:** 8 Dec 2026, a buffer run from
+  04:32:14 (the second bedroom's cut-out, the room in a Boost by hand,
+  100 %), helped at 04:40; the Boost ended, the room's regulator went to
+  coast at 04:53:08.8 (stop at 04:53:42) and its zone read 0 % at 04:53:39
+  (Roomstat's refresh 30 s after its command); the flow, at 67.2 °C on a
+  boiler modulated for two loads (gap 7.5), climbed to 68.19 at 04:54:23
+  and the boiler cut out, seen at 04:54:53.47: 104.7 s after the command,
+  74.4 s after the 0 %. 2.28.5 logged "Buffer run: a cut-out with hot water
+  on, the cylinder takes no more", booked a reheat (store estimate 54 °C)
+  and the lockout; with that reheat the 06:30 anchor could not start early
+  or join before 06:24:53 (its 90-min gap), so the living room's 06:23:14
+  cut-out started a buffer run in its place, the anchor came while it ran,
+  and at its end (07:04:32, the false cut-out above) it was "missed (more
+  than 30 min late)". The other recorded cut-outs with no zone calling: 5
+  Dec 19:42 (no hot water) 2 s, and 7 Dec 07:27 (the 06:22 early run after
+  a 62.6-min first burn, left as it is: an early run's S3) 48 s after a
+  zone's 0 %; the full-cylinder cut-outs with hot water alone (6 Dec 14:24,
+  7 Dec 14:39) came 97 and 123 min after the last call; every buffer
+  failure on record came with a room calling (7 Dec 08:05:41, the living
+  room), which the rule does not touch. 180 s is the stop guard's own
+  figure for the same physics (`buffer_room_stop_guard_s`: a cut-out within
+  3 min of a room's stop is that stop's), 75 s over the 8 Dec case from
+  Roomstat's own command, and under the 240-s hold, so a cut-out late in
+  the hold is still the cylinder's. **Honest note, the accepted residual
+  (review MINOR 2):** the pipes at 04:54 also say the cylinder was warm
+  (the return 61.4 °C, the gap 7.5 with two loads, after two buffer runs
+  that night), so the cut-out would probably have come within minutes
+  anyway; it is not booked because it does not measure the cylinder. If a
+  buffer run did take the cylinder to its thermostat (60-65 °C), the next
+  anchor's switch-on finds a cylinder that does not call: the boiler does
+  not fire, S1 and S2 never act, and the run ends `no_flame` after 20 min
+  (two `no_flame_s` windows) with the `no_flame` warning and the
+  `hw_no_flame` repair, whose line then says the buffer run's cut-out may
+  mean a full cylinder ("if the taps run hot, nothing is wrong"). It books
+  no reheat, so a night of such runs leaves the 12-hour no-reheat check to
+  the anchors (a satisfied run counts only after a full cycle). Unlikely
+  (the cylinder loses about 8 °C a day), and an alarm with the right
+  words rather than silence; 2.28.5 booked the cut-out as a reheat instead
+  and skipped or held off the anchor.
+  Rejected: carrying the run on under the hold (the boiler is in its
+  anti-cycling wait; a relight for hot water alone in the hold's last
+  minutes would be handed back mid-burn, and the anchor does the reheat
+  properly); a new stop reason (the run did end because the room's call
+  ended, and `room_call_ended`'s bookkeeping is exactly the one wanted; the
+  line says why); reading the cut-out's peak or the return (no recording
+  separates a load change from a full cylinder on them); applying it to
+  anchor, early and join runs (the owner's scope: buffer runs only).
+  **Statistics:** unchanged and honest as they were: the burn is still a
+  cut-out (the boiler did cut out), and the overlay verdict still counts it
+  against the attempt ("1 cut-out against 3.6 expected", as live): with no
+  hot water the room's valve closing would have ended the burn by the
+  call, so the cut-out is the overlay's. Saved with the controller
+  (`load_calling`, `load_left_ts`, `load_left_names`; a save from before
+  reads none, 2.28.5 ignores the keys): a restart between the room going
+  and the cut-out keeps the moment; a save from while the room called whose
+  zone reads 0 at the first step after the restart takes that step as the
+  moment (no earlier one is known), so a cut-out within 3 min of a restart
+  reads as the room's (the safe side). Not repaired: the 8 Dec 04:54:53 run
+  as stored (a `cut_out` reheat in the statistics' runs, the
+  `last_reheat` of the night until 07:04), and the missed 06:30 anchor.
   Anchor, early, join, timed, arrival, button and full-cycle runs stop as
   before.
   **The hold and the zones not known** (review 7 MAJOR 1). Until this
@@ -4383,6 +4567,46 @@ below come from the pipe recordings of 4-5 Dec 2026
   `tests/test_hotwater_review.py` (Tado loading after Roomstat logs no
   overlay-sensor warning, a lasting one warned once and again after a
   fix, control unchanged inside the grace).
+  2.28.6: `tests/fixtures/pipes_2026_12_08_morning.json` (every recorded
+  value 04:20-07:45 of the pipes, the four rooms' heating % and regulator
+  modes, the hot water zone, Roomstat's boiler status, the node's state and
+  cut-out counter, the hot water activity lines; built by
+  `/home/claude/hotwater_review/r2286/build_fixture.py`; the pipes after
+  04:54:53 and 07:04:32 follow the live hand-backs, so open loop for a
+  replay that keeps hot water on). `tests/test_cut_out_fall.py` (the rule
+  on synthetic pipes: a sag in publish steps, a cut-out on the 0.6 °C
+  stream, a fall in small reports, a slow fall in small reports, the line
+  either side, the value held at the window's start, two reports inside
+  the window, ticks, the gap rule after a sag, the rule off; 8 Dec: the
+  flame burning on in the raw pipes, 2.28.5's 07:04:32 and now the real
+  07:12:49 at 20 tick phases, nothing else moving; every other fixture
+  identical at four phases with the rule on and off; the smallest real
+  fall 1.00 against the sag's 0.625; the statistics: one burn to 07:12, the
+  same cut-out count, the 8 min of burner time back) and
+  `tests/test_buffer_room_left.py` (the rule's window, the judges, through
+  the controller: a cut-out after the zone's 0, after the room's own shut
+  with the % still 100, a shut long ago believed, another zone calling, the
+  window's edges, the same step, a sensor gone, an attempt still judged,
+  the save and a 2.28.5 save, a restart either side, the clock; the 8 Dec
+  morning through the controller (2.28.5 reproduced with both rules off:
+  the false "full" at 04:54:53, the buffer run at 06:23:14, the false
+  cut-out at 07:04:32, the anchor missed; now `room_call_ended` at
+  04:54:53, the 06:30 anchor joining the living room's burn at 06:15:00,
+  no cut-out at 07:04, an attempt at 07:12:49; at four tick phases) and
+  through the real manager on `tests/hotwater_rig.py` (the same, the
+  statistics' run and burn records and the overlay's verdict); after the
+  review: the lower bound (5 Dec 19:42 on the evening fixture, with the
+  living room's regulator at 19:42:04, `buffer_failed` at six tick phases
+  and both anchor sets, `room_call_ended` without the bound), the words
+  after a run the rule ended (and not after one the hold ended), the full
+  cycle's first cut-out at the ending's time, and a room first seen in stop
+  left out of `rooms_shut` through the manager, also after a restart). The
+  fixture's `extra_zone` holds the master bathroom's heating % (11-58 %
+  05:03-06:12) and its circuit select (`no_heating_circuit` all morning):
+  the manager read it as not calling, and the replays leave it out. The rig's
+  `replay` and `prime_recording` take a `fixture` and every room's modes
+  (`room_modes`); `tests/hotwater_replay.recording` takes the observer's
+  settings and a tick phase.
 
 ## Brand assets
 
@@ -4567,7 +4791,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.5; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.6; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

@@ -84,8 +84,32 @@ both return the events (:class:`BurnerEvent`) that came of it:
   again.
 - ``flame_out``: the gap closes (under 3 °C with the flow falling 1 °C/min,
   or under 1.5 °C with the flow not rising 0.5 °C/min), or fast: the flow
-  peaked at 67.5 °C or more, the next report is 1.0 °C lower, and the gap is
-  under 8 °C (``likely_cut_out``).  Its ``ts`` is when it was seen.
+  peaked at 67.5 °C or more, a report is 1.0 °C lower, the gap is under
+  8 °C, and the flow has fallen ``cutout_fall_c`` (0.8 °C) or more from the
+  highest value it held in the last ``cutout_fall_s`` (30 s)
+  (``likely_cut_out``).  Its ``ts`` is when it was seen.
+- The fall (2.28.6): a cut-out stops the flame and the flow drops at once
+  (the report that shows it 0.92-3.2 °C below the one before); a burning boiler that
+  modulates down sags slowly, and the sensors publish each 0.6 °C change,
+  so a sag arrives as steps of 0.6-0.7 °C a minute or more apart and still
+  ends up 1.0 °C below its peak.  8 Dec 2026, 07:04:32: the flow sagged
+  68.5625 (07:00:43) -> 67.875 (07:03:42) -> 67.25 (07:04:32), 0.34 °C/min
+  over the 4 min, with the flame on (the gap stayed 7.5-10 °C, flow and
+  return rose together from 07:06:42 to 07:12:19, and the sensor node read
+  firing throughout); the fast rule read a cut-out, the run handed hot
+  water back, and the observer stayed out until the next climb (from
+  07:14:49, seen 07:15:48), missing the real cut-out at 07:12:49 (68.25 ->
+  66.375).  The last 30 s held at most 67.875 there, a fall of 0.625.  On
+  every recording (4-8 Dec, 75 fast flame-outs, 74 of them real cut-outs,
+  at 20 tick phases) the reports that flagged a real cut-out fell 1.00 °C
+  or more over their last 30 s; the rule reads them
+  all the same with a window of 20-45 s and a fall of 0.7-0.9 °C.  When no
+  report came in the window, the value held at its start is the last one
+  reported, good to the 0.6 °C publish delta (the flow stayed within it
+  until the sample that published), so on the 0.6 °C stream the rule is the
+  report's own step; on a finer stream it is the fall over 30 s.  A sag
+  would need two reports within the window (1.2 °C/min or more) to reach
+  it, and the gap limit still stands.
   ``peak_flow_c`` is the top of the flow's last fall and ``burn_s`` the time
   from the flame to that peak, as the recorded burns end.
 - ``ended_by``: 120 s after the flame-out, how the burn ended: the return
@@ -493,6 +517,7 @@ class BurnerObserver:
                 peak_c >= cfg.cutout_peak_c
                 and peak_c - flow >= cfg.cutout_drop_c
                 and gap < cfg.cutout_gap_c
+                and self._recent_high(now) - flow >= cfg.cutout_fall_c
             )
             s = 0.0 if slope is None else slope
             general = ((gap < cfg.off_gap_c and s <= cfg.off_fall_c_per_min)
@@ -758,6 +783,13 @@ class BurnerObserver:
         if i < 0:
             return None
         return (series[-1] - series[i]) / window * 60.0
+
+    def _recent_high(self, now: float) -> float:
+        """The highest flow held at any moment of the last
+        ``cutout_fall_s``: the reports inside the window and the value held
+        at its start (the last report before it)."""
+        i = max(0, bisect_right(self._t, now - self._cfg.cutout_fall_s) - 1)
+        return max(self._f[i:])
 
     def _burn_changed(self, flow: float) -> bool:
         return not self._burn or self._burn[-1][1] != flow

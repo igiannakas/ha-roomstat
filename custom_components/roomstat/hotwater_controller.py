@@ -117,7 +117,17 @@ cylinder takes no more); with the episode rule and a 10-min spacing after
 any buffer run's end (``buffer_min_spacing_s``) it keeps attempts from
 repeating.  A buffer run is not stopped by S1 or S2: it lasts until no room
 has called for ``buffer_room_end_hold_s`` (``ROOM_CALL_ENDED``), a cut-out,
-the call ending or the cap (the judge's module docstring).  A zone whose
+the call ending or the cap (the judge's module docstring).  A cut-out that
+follows the room's load going (2.28.6: no zone calling, the last one gone
+``buffer_room_gone_min_s`` to ``buffer_room_gone_s`` before the flame-out
+was seen) is the room's valve
+closing, not a full cylinder: the run ends as ``ROOM_CALL_ENDED``, with no
+lockout and no reheat (a later "no flame" still says the cylinder may be
+full, ``_buffer_cut_out_ts``).  The controller keeps when the load went
+(``_track_load``): the step at which the last calling zone stopped calling,
+or, earlier, the moment its Roomstat room went to coast or stop
+(``rooms_shut``; a zone whose room shut its valve within the window no
+longer counts as calling whatever its heating % still shows).  A zone whose
 sensor is not read keeps its last reading for ``zone_unknown_keep_s``, both
 ways (the manager's); one with no reading in that time is in
 ``zones_unknown``, one that may call for a flame's proof and the full
@@ -135,6 +145,7 @@ given, and the observer's timestamps (``view.ts``) are the same clock.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 from enum import StrEnum
@@ -322,6 +333,12 @@ class ControllerInputs:
     switch-on did not land.  ``tado_held_off``: the zone shows ``off`` with
     its overlay on: the owner holds hot water off in the Tado app (a timed or
     manual OFF there); nothing is sent while it lasts.
+    ``rooms_shut``: per Roomstat room whose regulator is in coast or stop
+    (the valve told to shut), when it went there from another mode (rooms
+    not shut, or shut since before the manager saw them, are left out).  A
+    zone whose room shut its valve within ``buffer_room_gone_s`` counts as
+    no longer calling for a buffer run's cut-out, whatever its heating %
+    still shows (the cloud's % follows the valve 30 s to 3 min late).
     ``zones_unknown``: the watched zones whose heating sensor (or circuit
     select) is unavailable or unknown now.  ``zones_calling`` holds such a
     zone while its last known value was calling and is at most
@@ -352,6 +369,7 @@ class ControllerInputs:
     tado_overlay_on: bool | None = None
     tado_held_off: bool = False
     zones_unknown: frozenset[str] = frozenset()
+    rooms_shut: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -670,6 +688,13 @@ class HotWaterController:
         # When the last buffer run ended (any ending): the next attempt waits
         # ``buffer_min_spacing_s`` from it.
         self._last_buffer_end_ts: float | None = None
+        # The room's load (2.28.6, ``_track_load``): the zones calling at the
+        # last step (those whose room shut its valve within
+        # ``buffer_room_gone_s`` left out), and, while none calls, when the
+        # last of them went and which (None: a zone calls, or none went).
+        self._load_calling: frozenset[str] = frozenset()
+        self._load_left_ts: float | None = None
+        self._load_left_names: tuple[str, ...] = ()
         # The store estimate is a lower bound: a buffer run that saw a flame
         # ended since the last reheat that booked an estimate (it may have
         # taken the cylinder up to its thermostat).
@@ -879,6 +904,7 @@ class HotWaterController:
         self.vacation_over = inp.vacation and self._vacation_returned
         self._vacation = inp.vacation and not self._vacation_returned
         self._observe(inp, lines)
+        self._track_load(inp)
         self._note_held_off(bool(inp.tado_held_off), lines)
         self._shown_last = inp.tado_heat_shown
         if self._run is not None:
@@ -1118,6 +1144,8 @@ class HotWaterController:
             self.last_satisfied_ts = min(self.last_satisfied_ts, now)
         if self._last_buffer_end_ts is not None:
             self._last_buffer_end_ts = min(self._last_buffer_end_ts, now)
+        if self._load_left_ts is not None:
+            self._load_left_ts = min(self._load_left_ts, now)
         if self._last_own_reheat_ts is not None:
             self._last_own_reheat_ts = min(self._last_own_reheat_ts, now)
         if self._buffer_cut_out_ts is not None:
@@ -1141,6 +1169,45 @@ class HotWaterController:
             self.buffer_attempts_today = []
             self.tado_calls_today = 0
             self.satisfied_today = 0
+
+    def _calling_load(self, inp: ControllerInputs) -> frozenset[str]:
+        """The watched zones calling, less those whose Roomstat room shut
+        its valve within ``buffer_room_gone_s`` (the cloud's heating % shows
+        the valve 30 s to 3 min late; past the window the % is believed, as a
+        valve that kept heating after its off does show)."""
+        window = self.cfg.buffer_room_gone_s
+        shut = inp.rooms_shut or {}
+        gone = {name for name in inp.zones_calling
+                if _finite(shut.get(name)) and 0.0 <= inp.now - shut[name] <= window}
+        return inp.zones_calling - gone
+
+    def _track_load(self, inp: ControllerInputs) -> None:
+        """When the room's load went: the step at which the last calling
+        zone stopped calling, or the moment its room shut its valve if that
+        was earlier.  A zone that left because its sensor is no longer read
+        (``zones_unknown``) is not a valve closing."""
+        now = inp.now
+        calling = self._calling_load(inp)
+        if calling:
+            self._load_left_ts = None
+            self._load_left_names = ()
+        elif self._load_calling:
+            left = sorted(name for name in self._load_calling - calling
+                          if name not in inp.zones_unknown)
+            if left:
+                shut = inp.rooms_shut or {}
+                times = [shut[name] for name in left
+                         if _finite(shut.get(name)) and shut[name] <= now]
+                self._load_left_ts = min([*times, now])
+                self._load_left_names = tuple(left)
+            else:
+                self._load_left_ts = None
+                self._load_left_names = ()
+        self._load_calling = calling
+
+    def _load_left(self) -> float | None:
+        """When the room's load went, while no zone calls (for the judges)."""
+        return None if self._load_calling else self._load_left_ts
 
     def _observe(self, inp: ControllerInputs, lines: list[str]) -> None:
         """Bookkeeping that reads the inputs whatever the state."""
@@ -1896,8 +1963,14 @@ class HotWaterController:
         assert run is not None
         now = inp.now
         view = inp.view
+        load_left = self._load_left()
         if run.buffer is not None and run.buffer_outcome is None:
-            verdict = run.buffer.update(view, inp.events)
+            verdict = run.buffer.update(view, inp.events, load_left_ts=load_left)
+            if verdict is BufferVerdict.NO_RELIGHT and run.buffer.room_left_s is not None:
+                # A cut-out that followed the room's load going: the room's
+                # call ended, the attempt did not fail (2.28.6).
+                self._buffer_done(run, "no_relight", now, run.buffer.detail, lines)
+                return run.judge.finish(StopReason.ROOM_CALL_ENDED, now)
             if verdict is BufferVerdict.FAILED:
                 self._buffer_done(run, "failed", now, run.buffer.detail, lines)
                 self.buffer_lockout_until = now + self.cfg.buffer_lockout_s
@@ -1909,7 +1982,8 @@ class HotWaterController:
                 self._buffer_done(run, "success", now, run.buffer.detail, lines)
         reason = run.judge.update(view, inp.events, hot_water_only=not inp.zones_calling,
                                   zone_unknown=bool(inp.zones_unknown),
-                                  pause_points=inp.pause_points or None)
+                                  pause_points=inp.pause_points or None,
+                                  load_left_ts=load_left)
         if reason is not None and run.buffer is not None and run.buffer_outcome is None:
             # The run's own rules ended it before the buffer judge had a verdict.
             if reason in (StopReason.EFFICIENT, StopReason.ALREADY_FULL):
@@ -1920,6 +1994,10 @@ class HotWaterController:
             elif reason is StopReason.CUT_OUT:
                 self._buffer_done(run, "failed", now, "cut-out", lines)
                 self.buffer_lockout_until = now + self.cfg.buffer_lockout_s
+            elif reason is StopReason.ROOM_CALL_ENDED and run.judge.room_left_s is not None:
+                self._buffer_done(run, "no_relight", now,
+                                  f"the room's call ended {run.judge.room_left_s:.0f} s "
+                                  "before a cut-out", lines)
             elif reason is StopReason.ROOM_CALL_ENDED and run.buffer.relight_ts is not None:
                 # The flame stayed on from the relight until the room's call
                 # ended: the buffer did its job.
@@ -1999,6 +2077,13 @@ class HotWaterController:
         }.get(reason, reason.value)
         if run.kind is RunKind.BUFFER and reason is StopReason.CUT_OUT:
             nice = "a cut-out with hot water on"
+        left_s = run.judge.room_left_s
+        if left_s is None and run.buffer is not None:
+            left_s = run.buffer.room_left_s
+        if reason is StopReason.ROOM_CALL_ENDED and left_s is not None:
+            names = ", ".join(self._load_left_names) or "the room"
+            nice = (f"the room's call ended ({names} stopped calling {left_s:.0f} s before a "
+                    "cut-out: the room's valve closing, not a full cylinder)")
         return f"Hot water run ends: {nice}{burn}"
 
     # -- the end of a run ----------------------------------------------
@@ -2054,7 +2139,13 @@ class HotWaterController:
                 self.store_estimate_is_minimum = True
                 lines.append("The cylinder may now be hotter than the store estimate, up to "
                              "its thermostat (60-65 °C): test bath water by hand")
-            if reason in (StopReason.CUT_OUT, StopReason.BUFFER_FAILED):
+            room_left = (run.judge.room_left_s is not None
+                         or (run.buffer is not None and run.buffer.room_left_s is not None))
+            if (reason in (StopReason.CUT_OUT, StopReason.BUFFER_FAILED)
+                    or (reason is StopReason.ROOM_CALL_ENDED and room_left)):
+                # A cut-out with hot water on ended it.  One read as the
+                # room's (2.28.6) books no reheat, but the cylinder may still
+                # be full: a "no flame" after it keeps its words.
                 self._buffer_cut_out_ts = summary.stopped_ts
         elif summary.counts_as_reheat and summary.store_estimate_c is not None:
             self.store_estimate_is_minimum = False
@@ -2693,6 +2784,9 @@ class HotWaterController:
             "buffer_lockout_until": self.buffer_lockout_until,
             "attempt_snapshot": self._attempt_snapshot,
             "last_buffer_end_ts": self._last_buffer_end_ts,
+            "load_calling": sorted(self._load_calling),
+            "load_left_ts": self._load_left_ts,
+            "load_left_names": list(self._load_left_names),
             "store_estimate_is_minimum": self.store_estimate_is_minimum,
             "last_own_reheat_ts": self._last_own_reheat_ts,
             "buffer_cut_out_ts": self._buffer_cut_out_ts,
@@ -2774,6 +2868,14 @@ class HotWaterController:
             lockout, now + cfg.buffer_lockout_s)
         # (2.28.0 saves: no buffer run's end known, the estimate an estimate.)
         self._last_buffer_end_ts = _clamp(_opt(data.get("last_buffer_end_ts")), now)
+        # The room's load (2.28.6; a save from before: none calling, none
+        # gone).  Only a few minutes matter, so a field that is not one is
+        # simply dropped.
+        self._load_calling = _names(data.get("load_calling"))
+        left_ts = data.get("load_left_ts")
+        self._load_left_ts = _clamp(left_ts, now) if _finite(left_ts) else None
+        self._load_left_names = (tuple(sorted(_names(data.get("load_left_names"))))
+                                 if self._load_left_ts is not None else ())
         self.store_estimate_is_minimum = _bool(data.get("store_estimate_is_minimum", False))
         # A save without it (2.28.0): the last reheat, unless a buffer run's
         # (then none: no satisfied cylinder until a reheat of another kind).
@@ -2985,6 +3087,18 @@ def _str_or_none(value: object) -> str | None:
     if value is not None and not isinstance(value, str):
         raise ValueError(f"not a text: {value!r}")
     return value
+
+
+def _names(value: object) -> frozenset[str]:
+    """Zone names from a save (anything else: none)."""
+    if not isinstance(value, list | tuple):
+        return frozenset()
+    return frozenset(v for v in value if isinstance(v, str))
+
+
+def _finite(value: object) -> bool:
+    return (isinstance(value, int | float) and not isinstance(value, bool)
+            and math.isfinite(value))
 
 
 def _clamp(value: float | None, now: float) -> float | None:

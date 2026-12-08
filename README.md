@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.5-blue)
+![Version](https://img.shields.io/badge/version-2.28.6-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -597,7 +597,12 @@ return pipes to see what the burner does. It is one entry for the house:
   that helped stays on until no room has called for 4 minutes (a single
   missed or zero reading of a room's heating does not end it), a cut-out
   (the cylinder takes no more: again 30 minutes without an attempt) or 75
-  minutes. One attempt per room heat-up, and none in the 10 minutes after
+  minutes. A cut-out seen 30 seconds to 3 minutes after the last calling
+  room's valve closed (its zone reading 0 %, or its Roomstat room going to
+  coast or stop), with no other room calling, is the room's load going, not
+  a full cylinder: the run ends as when the room's call ends, with no reheat
+  booked and no 30-minute wait. The cylinder may still be full then; if the
+  next run finds no flame, its alarm says so. One attempt per room heat-up, and none in the 10 minutes after
   a buffer run ends. After one, the water heater's `store_estimate_is_minimum`
   says the cylinder may be hotter than its estimate (up to 60–65 °C):
   test bath water by hand. **Configure → Buffer runs** turns them off.
@@ -742,6 +747,10 @@ refused while one is on, hot water is off or the house is on vacation.
 
 **Boiler statistics** (same entry; the **Roomstat boiler**, **Roomstat gas**
 and **Roomstat hot water** devices):
+- A cut-out is read from the pipes: the flow, after reaching the boiler's
+  cut-out temperature, drops at once (0.8 °C or more within 30 s) while it
+  is less than 8 °C above the return. A burning boiler that sags slowly near
+  that temperature is not a cut-out.
 - Starts, cut-outs, burner minutes and gas by load (room heating, hot water,
   both) and by condensing (the return under 54 °C), the condensing share, the
   longest and last burn, the delay from a call to the flame, the boiler's

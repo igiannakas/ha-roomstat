@@ -299,6 +299,11 @@ class HotWaterManager:
         self._episodes: dict[str, int] = {}
         self._room_pushing: dict[str, bool] = {}
         self._room_stopped_ts: float | None = None
+        # Per room: its regulator's last mode, and when it went to coast or
+        # stop (its valve told to shut) from another mode (2.28.6: a buffer
+        # run's cut-out right after it is the room's, ``rooms_shut``).
+        self._room_mode: dict[str, str] = {}
+        self._room_shut: dict[str, float] = {}
         self._last_calling: frozenset[str] = frozenset()
         # Each zone's last known reading (calling, when read): kept for
         # ``zone_unknown_keep_s`` while its sensor is not known.
@@ -794,11 +799,22 @@ class HotWaterManager:
         if was and not pushing and mode in (MODE_COAST, MODE_STOP):
             self._room_stopped_ts = now
         self._room_pushing[link.name] = pushing
+        shut = mode in (MODE_COAST, MODE_STOP)
+        before = self._room_mode.get(link.name)
+        self._room_mode[link.name] = str(mode)
+        shut_changed = False
+        if not shut:
+            shut_changed = self._room_shut.pop(link.name, None) is not None
+        elif before is not None and before not in (MODE_COAST, MODE_STOP):
+            # Shut from a mode that could open the valve; a room first seen
+            # shut has no known moment and is left out.
+            self._room_shut[link.name] = now
+            shut_changed = True
         room_c = getattr(link.climate, "native_current_temperature", None)
         target_c = getattr(link.climate, "native_target_temperature", None)
         self._optional("statistics (rooms)", self._stats_room, link.name, now, str(mode), full_push,
                        room_c, target_c)
-        if pushing != was:
+        if pushing != was or shut_changed:
             self._enqueue(now, [])
 
     def _stats_room(self, name: str, now: float, mode: str, full_push: bool,
@@ -1039,7 +1055,7 @@ class HotWaterManager:
             tado_off_seen_ts=self.tado_off_seen_ts, mono=self.monotonic(),
             tado_state_ts=self.tado_state_ts, tado_unavailable=self.tado_unavailable,
             tado_overlay_on=self.tado_overlay_on, tado_held_off=self.tado_held_off,
-            zones_unknown=unknown,
+            zones_unknown=unknown, rooms_shut=dict(self._room_shut),
         )
 
     async def _async_process(self, view: ObserverView, events: list[BurnerEvent]) -> None:
