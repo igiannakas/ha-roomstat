@@ -222,7 +222,39 @@ it into the HA modules.
   `arrivingStatus`, ahead of away mode and preheat, after a window, Off and
   summer) it reads `presence_arriving`, `presence_home_at`,
   `presence_returns_to` and `presence_returns_to_c`
-  (`PRESENCE_ARRIVING_ATTRIBUTES`, unrecorded; see "Presence"). The resource
+  (`PRESENCE_ARRIVING_ATTRIBUTES`, unrecorded; see "Presence"). With
+  `hot_water_entity` set, the hot water line (card 1.6.0, `hotWaterStatus`)
+  and, since card 1.7.0 (2.28.7), a **Stop** pill at its end
+  (`hotWaterCanStop`, `stopHotWater`; the row is `.hwrow`, the pill
+  `.hwstop`), shown only while the water heater's `run_can_stop` is a real
+  `true` and its state `auto`; it calls `roomstat.hot_water_stop` with no
+  confirmation (Boost is the card's only confirmed action), a refusal shown
+  as a notification (see "Stop by hand" under "Hot water"). **Layout (2.28.7
+  review, MAJOR-1):** the row wraps (`flex-wrap`), the line (`.hotwater`,
+  `max-width: 100%`, `flex: 0 1 auto`) laid out at its whole text width, so
+  where the text and the pill do not both fit the pill goes to a line of its
+  own under it, right-aligned, and the text keeps the width it has without
+  the pill; where both fit it stays on the line. The line is two parts,
+  `.hwtext` (cut with an ellipsis) and `.hwproblem` (" · problem", never
+  shrinks; `hotWaterLine` gives `{text, problem}`, `hotWaterStatus` the
+  joined string), so a narrow card cuts the text, never "· problem"; the
+  whole line is the row's `title`. The pill is 22 px, 3 px of it above the
+  line box and none below (the header's bottom padding stays between it
+  and the mode buttons): +3 px of height beside the text, +23 px on its
+  own line, only while Stop is shown. Measured in Chromium (tests'
+  `card_render.js`; before → after, the text's width with the pill / the
+  header's growth): the owner's phone at 2 cards a row (line 119 px) 49 →
+  119 px / +14 → +23 px; at 1 card a row 228 → 156 of 156 (all of it) /
+  +14 → +3; a 4-column desktop, "Full cycle · switching on" 164 of 196 →
+  196 / +14 → +23, "Heating · 12 min" all of it / +14 → +3. Until the review
+  the pill shared the line and took its width: "Hot wa…" on the phone for
+  the whole run, and "· problem" cut off on the phone and the desktop. The
+  pill keeps only `pointerdown` and its keys from the header (no long-press
+  or Enter from it); its `pointerup` and `contextmenu` reach the header, so
+  a hold begun beside the pill and released on it is cancelled and a
+  right-click on it gets no browser menu, as on the rest of the header. A
+  press is one call: a stop that went through keeps the pill busy until
+  the state hides it (at most 5 s), so a double tap never shows a refusal. The resource
   URL carries a hash of the file (`card.py`), so any change to the card
   reaches browsers after the update; `CARD_VERSION` is only the console
   banner, bumped with each change.
@@ -3637,6 +3669,122 @@ below come from the pipe recordings of 4-5 Dec 2026
   working overlay sensor (missing, unavailable) an `off` is read as no heat,
   as before, and an anchor switches the zone on over it. Tests:
   `TestTheAppsOffOnTheController`, `TestTheAppsOffThroughTheManager`.
+- **Stop by hand** (2.28.7; owner, 9 Dec 2026, during the 21:00 run: "Is
+  there a way to terminate the hot water early? No button I can see" …
+  "Add me a button on the hot water card"; until then only the Tado app's
+  timer could end a run). `HotWaterController.stop_by_hand`, the
+  `button.roomstat_hot_water_stop` entity (`HotWaterStopButton`, always
+  available like Now, refusing with the reason), the service
+  `roomstat.hot_water_stop` (no fields: the counterpart of
+  `roomstat.hot_water_run`, as the Stop button is of Now; nothing else was
+  added to the API), the manager's `async_stop_run` (under the lock, the
+  zone's app-off read at the press) and the card's Stop pill.
+  - **What it ends:** the run of ours that is on, any kind (anchor, early,
+    join, buffer, timed, arrival, the vacation's return, a button run, the
+    full cycle), in any state (calling, unconfirmed, owed or retried,
+    waiting for its flame or its no-flame retry, burning, past the first
+    cut-out). A run any of whose switch-ons went out (`_may_have_landed`:
+    judged, confirmed, out now, sent, or owed, whose proof of not landing may
+    be the zone's unavailability alone) is handed back by the ordinary
+    `auto` (`_begin_stop`, reason `stopped_by_hand`, with the outcome,
+    retry, verify and restart rules of any stop; never a Tado OFF); one none
+    of whose switch-ons went out (each could not be sent, or none tried
+    yet) is closed with nothing sent. No switch-on goes out for it again.
+    An `auto` too many costs a Tado call and hands back to Tado's schedule
+    (at Off); one too few leaves the zone heating up to 75 min.
+  - **Refused** (`Decision.refused`, a line `Hot water run not stopped:
+    …`, the button and the service raise `hw_stop_refused`, nothing
+    changes): no run of ours (idle; switched off; vacation); a hand-back
+    already on its way; **heat someone else started** ("end it in the Tado
+    app": the design leaves outside heat to run and observes it, ending only
+    a MANUAL one after 75 min; it may be the owner's or an automation's
+    explicit choice, and the button is Roomstat's Stop, as the calling
+    sensor is Roomstat's call); the owner's OFF in the Tado app (nothing of
+    ours is on; an `auto` would end that off; a run of ours waiting for it
+    starts when it ends, which the message says); a command still out (in
+    practice never: commands go out under the manager's lock).
+  - **Bookkeeping** (`StopReason.STOPPED_BY_HAND`, not in `_REHEATS` or
+    `STORE_C_BY_REASON`): stopped at any moment, from before the flame to
+    past the first cut-out, it tells nothing certain of the store, so
+    nothing is booked that may not be there.
+
+    | What | A stop by hand |
+    |---|---|
+    | reheat (`last_reheat`, store estimate, skip rule, 90-minute gap, arrival's age, 12-hour check) | not one: they read the reheat before it; the next anchor runs and S1 stops it if the cylinder is full |
+    | the anchor it served (anchor, early, join, timed) | consumed at its start, as ever: it does not run again |
+    | an anchor that came due while it ran (a button, buffer, arrival or return run spanning one) | served by it (`_serve_anchors_by_stop`, a line `07:00 run at 07:00 not started: it came due during the run stopped by hand`): no late start seconds after the press |
+    | the next anchor after the press | at its own time (the line always names it: `the next scheduled run: 21:00`, `tomorrow 07:00`) |
+    | a long gap | said: when the next scheduled run is more than `HAND_STOP_GAP_WARN_S` (6 h) away or the 12-hour no-reheat alert comes first, the line adds `no hot water run before 14:00: press Now if you need one (the 12-hour no-reheat alert comes at 09:30)` |
+    | early and join starts, buffer attempts, the arrival run | none for `hand_stop_hold_s` (30 min, `hand_stop_until`, saved) |
+    | Now, Full cycle now | not held off (the owner asks) |
+    | a full cycle | stays pending, as an incomplete one, and the next **scheduled** run is it (anchor, early, join, timed, arrival: their `full` is decided by `full_cycle_due`; a Now run and a buffer run are never the cycle): the line says `the full cycle stays pending: the 14:00 run will be it`, in place of the generic `The full cycle did not finish: the next run of any kind will be it` (that older wording, for a cycle that did not finish by itself, is left as it is: it is in the replays compared byte for byte) |
+    | `last_run_result`, `_last_own_reheat_ts`, `no_flame`, `satisfied` | unchanged (it says nothing of the cylinder) |
+    | `consecutive_failed_runs` | cleared if it saw a flame (as any run), else unchanged: not a failed run |
+    | `switch_on_unconfirmed`, `switch_on_not_taken` | as at any end (a switch-on the zone never showed, Tado not taking one: still the commands' problem) |
+    | a buffer run | its spacing from the end, the store estimate a lower bound once it saw a flame, no lockout of its own; an attempt still judged is booked `stopped` in `buffer_attempts_today` |
+    | statistics | the run summary with `stopped_by_hand`, `counts_as_reheat` false: no window saving (`run_saving`; also in `NO_CREDIT_REASONS`); a buffer run's overlay event as any |
+
+    **A stop can leave a long gap** (2.28.7 review, MINOR-1): it books no
+    reheat, and serves the anchor its run consumed or that came due during
+    it. The last reheat 21:30, a Now run 06:59:30 stopped 07:00:35: the
+    07:00 anchor is served, nothing reheats until 14:00 (about 17 h), and
+    the 12-hour no-reheat alert (an error repair and a notification) fires
+    at 09:30 after a deliberate press; stopping any morning run (anchor,
+    early, join: their anchor was consumed when they started) does the
+    same. That is the price of the two rules (no reheat booked that may not
+    be there; no late start after the press), and it is said, not changed:
+    the line names the next run and warns (above); the alert is true.
+
+    Why 30 min of hold and the anchor at its own time: the hold keeps a
+    room's cut-out seconds after the press from starting a buffer attempt
+    (the episode rule does not stop one after a non-buffer run) or an early
+    start; 30 min is the owner's buffer lockout and the late-anchor window.
+    Rejected: skipping the next anchor too (with no reheat booked the
+    cylinder could go 7 h or more with nothing to make sure of it: a
+    newborn's bath), delaying it to the hold's end (a start 30 min after the
+    press, a surprise), booking a stop past the first cut-out as a reheat
+    (a full cycle stopped there has heated, but the next anchor's S1 costs a
+    few minutes at most, while a wrong reheat skips a run), the existing
+    buffer lockout for the hold (it would say "buffer" for early and join
+    starts too, and its option is the owner's for failures), a confirmation
+    on the card (only Boost confirms), handing back outside heat (above), a
+    `stop` field on `roomstat.hot_water_run` (a run service that stops).
+  - **`run_can_stop`** (water heater attribute, unrecorded; `can_stop`): a
+    run of ours, not observe-only, no hand-back pending, not the app's off,
+    in auto, not on vacation. It changes only with the phase, its reason or
+    `run_full_cycle` (a run starting or ending, its hand-back, the app's
+    off), so it adds no row (`TestTheRecorder` in
+    `tests/test_hotwater_stop_entity.py`).
+  - **Restart and downgrade:** the stop rides with the run and its `_Stop`
+    in the state Store; a restart before the `auto` was answered sends it
+    again (`_resume_run`), `hand_stop_until` is saved (clamped to the hold;
+    a save from before has none). 2.28.6 cannot read `stopped_by_hand`
+    (`StopReason`): a save taken between the press and the hand-back's
+    answer (the run's judge and summary hold it) makes 2.28.6 start its
+    controller state fresh, as 2.28.0 did with `room_call_ended`; once the
+    `auto` is answered nothing in the state Store holds it, and the
+    statistics keep it as a string, which 2.28.6 reads (no saving).
+    Downgrades are not supported.
+  - With Stop never pressed nothing changes: every fixture day replayed
+    through the controller (4-5 Dec, 5 Dec evening, 6 Dec morning, 8 Dec
+    morning; three tick phases; with and without the old windows) and the
+    recorded days through the real manager on the rig give the same
+    commands, lines and run summaries on 2.28.6 and 2.28.7 (scratch
+    `r2287/same_commands.py`).
+  - Tests: `tests/test_hotwater_stop.py` (HA-free: every state and kind,
+    the hand-back's outcomes, refusals, the anchors, the hold, what a stop
+    leaves alone, the clock, restarts and saves),
+    `tests/test_hotwater_stop_entity.py` (the real manager: an anchor stopped
+    mid-burn by the button and the service, the next anchor, a crash with
+    the hand-back out, an unknown hand-back, a buffer run, an owed run, a
+    switch-on never sent, heat from the app refused, the recorder), the
+    services in `tests/test_hotwater_setup.py`, the card in
+    `tests/test_card_status.py` and, rendered in Chromium,
+    `tests/test_card_render.py` (with `tests/card_render.js`, a helper, not
+    a test module; skipped without Node, Playwright or its browser): the
+    text's width with and without the pill at the phone's 2 and 1 columns
+    and a 4-column desktop, "· problem" always shown, the heights, a double
+    tap, a press beside the pill, a long press, a right-click.
 - **Timed mode** (the observer stale for `STALE_GRACE_S`, 300 s: so 20 min
   of pipe silence, the observer's 15-min `stale_s` plus the grace, or 5 min
   of a sensor reading unavailable or out of range): the controller cannot see
@@ -4340,8 +4488,9 @@ below come from the pipe recordings of 4-5 Dec 2026
   `phase`, `next_run_at`, `run_first_burn_min`, `warnings` attributes are
   what the room card reads), sensors for the store estimate, the run, the
   burner and the day's statistics, binary sensors for the pipes and the
-  burner, Now and Full cycle now buttons, services `roomstat.hot_water_run`
-  and `roomstat.add_gas_meter_reading` (registered in `async_setup`), the
+  burner, Now, Full cycle now and Stop buttons, services `roomstat.hot_water_run`,
+  `roomstat.hot_water_stop` and `roomstat.add_gas_meter_reading` (registered
+  in `async_setup`), the
   Activity sensor as a room's. Counters that reset at midnight are
   measurements with long-term statistics (a burn over midnight is booked
   wholly to the day it ends on); the recorder keeps no per-cycle rows (the
@@ -4349,7 +4498,8 @@ below come from the pipe recordings of 4-5 Dec 2026
   min` is worked out in the card from `run_first_burn_started_at` (falling
   back to `run_first_burn_min`), and a full cycle is named from the moment its
   run starts from `run_full_cycle` (`Full cycle · switching on`, `Full cycle ·
-  9 min`; `test_card_status.py`). `CARD_VERSION` stays 1.6.0. The overlay's
+  9 min`; `test_card_status.py`). `CARD_VERSION` 1.7.0 since 2.28.7 (the Stop
+  pill, from `run_can_stop`; see "Stop by hand"). The overlay's
   last event (`overlay_last`, and each of its `events`) since 2.28.5: `cut_outs`
   and `burns` are what the verdict compared (from `compared_from`, over
   `compared_call_min`), the pair to `baseline_cut_outs` / `baseline_burns`
@@ -4791,7 +4941,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.6; the room card is 1.6.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.7; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

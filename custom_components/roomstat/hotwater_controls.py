@@ -9,7 +9,15 @@
 - ``button.roomstat_hot_water_now`` and ``button.roomstat_hot_water_full_cycle_now``:
   a run now, as the services do (``roomstat.hot_water_run``).  A press that
   cannot start a run (one is on, or hot water is switched off) raises, so the
-  frontend shows why.
+  frontend shows why;
+- ``button.roomstat_hot_water_stop`` (2.28.7): stop the run of Roomstat's
+  that is on, as ``roomstat.hot_water_stop`` does (handed back to Tado, not
+  counted as a reheat; ``HotWaterController.stop_by_hand``).  Always
+  available while the manager runs, like Now: a press with nothing of
+  Roomstat's to stop (no run, a hand-back already on its way, heat someone
+  else started, the owner's OFF in the Tado app) raises with the reason.
+  The room card shows its own Stop control only while one would be taken
+  (the water heater's ``run_can_stop``).
 """
 from __future__ import annotations
 
@@ -41,6 +49,7 @@ async def async_setup_hot_water_buttons(
     async_add_entities([
         HotWaterRunButton(manager, entry, full_cycle=False),
         HotWaterRunButton(manager, entry, full_cycle=True),
+        HotWaterStopButton(manager, entry),
     ])
 
 
@@ -95,4 +104,22 @@ class HotWaterRunButton(HotWaterEntityBase, ButtonEntity):
             raise ServiceValidationError(
                 f"Hot water run not started: {reason}", translation_domain=DOMAIN, translation_key="hw_run_refused",
                 translation_placeholders={"reason": reason},
+            )
+
+
+class HotWaterStopButton(HotWaterEntityBase, ButtonEntity):
+    """Stop the hot water run of Roomstat's that is on."""
+
+    _attr_translation_key = "stop"
+
+    def __init__(self, manager: Any, entry: ConfigEntry) -> None:
+        super().__init__(manager, entry, DEVICE_HOT_WATER)
+        self._attr_unique_id = f"{entry.entry_id}_stop"
+
+    async def async_press(self) -> None:
+        stopped, reason = await self.manager.async_stop_run()
+        if not stopped:
+            raise ServiceValidationError(
+                f"Hot water not stopped: {reason}", translation_domain=DOMAIN,
+                translation_key="hw_stop_refused", translation_placeholders={"reason": reason},
             )

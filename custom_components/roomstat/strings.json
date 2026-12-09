@@ -705,6 +705,9 @@
       },
       "full_cycle_now": {
         "name": "Full cycle now"
+      },
+      "stop": {
+        "name": "Stop"
       }
     },
     "binary_sensor": {
@@ -734,6 +737,9 @@
     },
     "hw_run_refused": {
       "message": "Hot water run not started: {reason}"
+    },
+    "hw_stop_refused": {
+      "message": "Hot water not stopped: {reason}"
     },
     "hw_reading_rejected": {
       "message": "The gas meter reading was not recorded: {reason}"
@@ -909,6 +915,10 @@
           "description": "Run to 59-60 degrees (up to 2 hours) instead of an ordinary run."
         }
       }
+    },
+    "hot_water_stop": {
+      "name": "Stop hot water run",
+      "description": "Stop the hot water run Roomstat has on now and hand hot water back to Tado. The stopped run is not counted as a reheat, so the next scheduled run still happens at its own time; no early, join or top-up run starts by itself for 30 minutes. It is refused when no run of Roomstat's is on, including hot water started in the Tado app (end that in the app)."
     },
     "add_gas_meter_reading": {
       "name": "Add gas meter reading",

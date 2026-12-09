@@ -6,6 +6,8 @@ hot_water_run:
       selector:
         boolean:
 
+hot_water_stop:
+
 add_gas_meter_reading:
   fields:
     reading:

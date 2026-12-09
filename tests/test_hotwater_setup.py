@@ -657,6 +657,8 @@ class _FakeManager:
         self.readings: list = []
         self.refuse: str | None = None
         self.reject: str | None = None
+        self.stops = 0
+        self.refuse_stop: str | None = None
 
     async def async_request_run(self, full_cycle):
         self.runs.append(full_cycle)
@@ -665,6 +667,10 @@ class _FakeManager:
     async def async_add_gas_reading(self, m3, ts, force):
         self.readings.append((m3, ts, force))
         return (self.reject is None), (self.reject or "recorded")
+
+    async def async_stop_run(self):
+        self.stops += 1
+        return (self.refuse_stop is None), (self.refuse_stop or "stopped")
 
 
 @e2e
@@ -694,7 +700,8 @@ class TestServices:
     def test_both_services_are_registered_once(self, env):
         module, hass = env
         assert set(hass.services.handlers) == {
-            ("roomstat", "hot_water_run"), ("roomstat", "add_gas_meter_reading")}
+            ("roomstat", "hot_water_run"), ("roomstat", "hot_water_stop"),
+            ("roomstat", "add_gas_meter_reading")}
         before = dict(hass.services.handlers)
         module.async_register_services(hass)
         assert hass.services.handlers == before
@@ -717,10 +724,35 @@ class TestServices:
         assert err.value.translation_key == "hw_run_refused"
         assert "hot water is switched off" in str(err.value)
 
+    def test_the_stop_service(self, env):
+        manager = _FakeManager()
+        env[1].data["roomstat_hot_water"] = manager
+        self.call(env, "hot_water_stop", {})
+        assert manager.stops == 1
+
+    def test_a_refused_stop_says_why(self, env):
+        from homeassistant.exceptions import ServiceValidationError
+
+        manager = _FakeManager()
+        manager.refuse_stop = "no hot water run of Roomstat's is on"
+        env[1].data["roomstat_hot_water"] = manager
+        with pytest.raises(ServiceValidationError) as err:
+            self.call(env, "hot_water_stop", {})
+        assert err.value.translation_key == "hw_stop_refused"
+        assert str(err.value) == "Hot water not stopped: no hot water run of Roomstat's is on"
+
+    def test_the_stop_service_takes_no_fields(self, env):
+        manager = _FakeManager()
+        env[1].data["roomstat_hot_water"] = manager
+        with pytest.raises(Exception):  # noqa: B017 - voluptuous' own Invalid
+            self.call(env, "hot_water_stop", {"full_cycle": True})
+        assert manager.stops == 0
+
     def test_no_hot_water_entry(self, env):
         from homeassistant.exceptions import ServiceValidationError
 
-        for name, data in (("hot_water_run", {}), ("add_gas_meter_reading", {"reading": 3500.0})):
+        for name, data in (("hot_water_run", {}), ("hot_water_stop", {}),
+                           ("add_gas_meter_reading", {"reading": 3500.0})):
             with pytest.raises(ServiceValidationError) as err:
                 self.call(env, name, data)
             assert err.value.translation_key == "hw_not_set_up"
@@ -758,6 +790,7 @@ class TestServices:
 
         text = (_ROOT / "services.yaml").read_text(encoding="utf-8")
         assert re.search(r"^hot_water_run:", text, re.M) and re.search(r"^add_gas_meter_reading:", text, re.M)
+        assert re.search(r"^hot_water_stop:$", text, re.M)          # no fields
         for field in ("full_cycle", "reading", "at", "force"):
             assert f"    {field}:" in text
         for name, fields in (("hot_water_run", {"full_cycle"}),
@@ -766,5 +799,7 @@ class TestServices:
             assert service["name"] and service["description"]
             assert set(service["fields"]) == fields
             assert all(f["name"] and f["description"] for f in service["fields"].values())
-        for key in ("hw_not_set_up", "hw_run_refused", "hw_reading_rejected"):
+        stop = STRINGS["services"]["hot_water_stop"]
+        assert stop["name"] and stop["description"] and "fields" not in stop
+        for key in ("hw_not_set_up", "hw_run_refused", "hw_stop_refused", "hw_reading_rejected"):
             assert STRINGS["exceptions"][key]["message"]

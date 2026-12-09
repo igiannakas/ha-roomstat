@@ -139,6 +139,23 @@ flame" after a buffer run a cut-out ended says the cylinder may be full.  A
 buffer run that saw a flame makes the store estimate a lower bound
 (``store_estimate_is_minimum``).
 
+Stop by hand (2.28.7, ``stop_by_hand``; owner, 9 Dec 2026: "Is there a way
+to terminate the hot water early?"): the Stop button and the
+``roomstat.hot_water_stop`` service end the run of ours that is on, of any
+kind, by the ordinary hand-back (``auto``, with its outcome and verify
+rules; never a Tado OFF), or close it with nothing sent when none of its
+switch-ons went out.  Refused, with a reason, when there is nothing of
+Roomstat's to stop: no run, a hand-back already on its way, hot water that
+someone else started (left to run and observed: it is ended in the Tado
+app), the owner's OFF in the Tado app, a command still out.  The stopped
+run (``STOPPED_BY_HAND``) is not a reheat: no store estimate, no
+``last_reheat``, so the skip rule, the 90-minute gap and the 12-hour check
+do not count it and the next anchor runs at its own time; an anchor that
+came due while it ran is served by it (no late start after the press); a
+full cycle stays pending; no early, join, buffer or arrival run starts for
+``hand_stop_hold_s`` (``hand_stop_until``).  The memory a satisfied
+cylinder is judged on (``last_run_result``) is left as it was.
+
 Not in the manager's way: nothing here reads a clock but the ``now`` it is
 given, and the observer's timestamps (``view.ts``) are the same clock.
 """
@@ -217,6 +234,12 @@ GAUGE_EMPTY_C = 35.0
 GAUGE_FULL_C = 62.0
 
 _MAX_ANCHOR_STEPS = 400
+
+# A stop by hand warns when the next scheduled run is further away than this
+# (2.28.7 review, MINOR-1): a whole anchor interval (7 h) less the hour's
+# early window, so a morning or afternoon run stopped by hand says it, and
+# the evening run stopped (the 07:00 run next, 10 h away) does too.
+HAND_STOP_GAP_WARN_S = 6 * 3600.0
 
 # How a run that saw no flame ended (``RunSummary.outcome``, ``_no_flame_outcome``).
 OUTCOME_SATISFIED = "satisfied"
@@ -385,12 +408,16 @@ class Command:
 @dataclass
 class Decision:
     """What a call decided: at most one command, the activity lines to log
-    (oldest first), and ``finished``: the run that was closed by this call
-    (its stop acknowledged or given up), for the statistics."""
+    (oldest first), ``finished``: the run that was closed by this call (its
+    stop acknowledged or given up), for the statistics, and ``refused``: why
+    a stop by hand did nothing."""
 
     command: Command | None = None
     lines: list[str] = field(default_factory=list)
     finished: RunSummary | None = None
+    # Why a stop by hand was refused (``stop_by_hand``; None: not refused,
+    # or not a stop by hand).
+    refused: str | None = None
 
 
 # ----------------------------------------------------------------------
@@ -638,6 +665,7 @@ class HotWaterController:
     ``last_reheat``: the last run that put heat in the cylinder;
     ``last_full_cycle_ts`` / ``last_full_cycle_basis`` / ``full_cycle_pending``;
     ``next_run_ts`` / ``next_run_early_from_ts``; ``buffer_lockout_until``;
+    ``hand_stop_until``; ``can_stop``;
     ``buffer_attempts_today``; ``tado_calls_today``; ``last_command``;
     ``warnings``; ``vacation_over`` (the vacation has ended by itself: the
     manager clears the water heater's away mode); ``stalled``;
@@ -659,6 +687,9 @@ class HotWaterController:
         self.next_run_ts: float | None = None
         self.next_run_early_from_ts: float | None = None
         self.buffer_lockout_until: float | None = None
+        # After a stop by hand, no run starts by itself (early, join, buffer,
+        # arrival) until then (``hand_stop_hold_s``); anchors run as ever.
+        self.hand_stop_until: float | None = None
         self.buffer_attempts_today: list[tuple[float, str]] = []
         self.tado_calls_today = 0
         self.last_command: tuple[float, str, bool, str | None, str] | None = None
@@ -839,6 +870,18 @@ class HotWaterController:
                     or run.sending_ts is not None)
 
     @property
+    def can_stop(self) -> bool:
+        """A run of Roomstat's is on that Stop would end now (the card shows
+        its Stop control from this, ``run_can_stop``): a run of ours (not
+        heat someone else started), not already being handed back, and not
+        held by the owner's OFF in the Tado app, in auto, not on vacation.
+        Changes only when the run starts or ends, the hand-back begins, or
+        the phase changes (the app's off), never within a run."""
+        run = self._run
+        return (run is not None and not run.observe_only and self._stop is None
+                and not self._held_off and not self._mode_off and not self._vacation)
+
+    @property
     def full_cycle_overdue_now(self) -> bool:
         if self._last_step is None:
             return False
@@ -1013,6 +1056,178 @@ class HotWaterController:
         self._publish(now)
         return Decision(command, lines, self._pop_finished())
 
+    def stop_by_hand(self, now: float, *, tado_held_off: bool | None = None) -> Decision:
+        """The owner pressed Stop (the button, ``roomstat.hot_water_stop``):
+        end the run of ours that is on, of any kind, now.
+
+        - Refused (``Decision.refused``, and a line ``Hot water run not
+          stopped: …``) when there is nothing of Roomstat's to stop
+          (``_stop_refusal``); nothing changes then.
+        - A run any of whose switch-ons went out (``_may_have_landed``) is
+          handed back with the ordinary ``auto`` (its outcome, retries and
+          verify as for any stop; never a Tado OFF); one none of whose
+          switch-ons went out (each could not be sent, or none was tried
+          yet) is closed with nothing sent.  Either way no switch-on goes
+          out for it again (owed, retried or waiting for its flame).
+        - Booked as ``STOPPED_BY_HAND``: not a reheat (``_REHEATS``), so the
+          store estimate, ``last_reheat``, the skip rule, the 90-minute gap,
+          the arrival's age and the 12-hour check read the reheat before
+          it, and the next anchor runs at its own time; ``last_run_result``
+          (a satisfied cylinder's memory) is left as it was; a flame seen
+          clears ``consecutive_failed_runs`` as for any run that saw one.  A
+          full cycle stays pending (the next run of any kind is it).  A
+          buffer run keeps its bookkeeping (the spacing from its end, the
+          store estimate a lower bound once it saw a flame).
+        - An anchor that came due while the run was on is served by it (no
+          late start seconds after the press), and for ``hand_stop_hold_s``
+          no run starts by itself (``hand_stop_until``: no early or join
+          start, no buffer attempt, no arrival run); the next anchor after
+          the press runs at its own time, and the buttons still start one.
+
+        ``tado_held_off``: the zone read at the press (None: the last
+        step's)."""
+        lines = self._take_lines()
+        if self._last_step is not None and now < self._last_step - CLOCK_BACK_S:
+            self._clock(now, lines)
+        held = self._held_off if tado_held_off is None else bool(tado_held_off)
+        why = self._stop_refusal(held)
+        if why is not None:
+            lines.append(f"Hot water run not stopped: {why}")
+            return Decision(None, lines, self._pop_finished(), refused=why)
+        run = self._run
+        assert run is not None
+        cfg = self.cfg
+        landed = self._may_have_landed(run)
+        # Nothing is sent for the run again (a retry, an owed try, a
+        # no-flame retry, a verify re-send: all go through the run).
+        run.next_try_ts = None
+        if run.buffer is not None and run.buffer_outcome is None:
+            run.buffer_outcome = "stopped"
+            if self.buffer_attempts_today:
+                ts, _ = self.buffer_attempts_today[-1]
+                self.buffer_attempts_today[-1] = (ts, "stopped")
+        self.hand_stop_until = now + cfg.hand_stop_hold_s
+        served: list[str] = []
+        self._serve_anchors_by_stop(now, served)
+        what = "full cycle" if run.full_cycle else "run"
+        why_on = f" ({run.reason_text})" if run.reason_text else ""
+        sent = ("handing it back to Tado" if landed
+                else "none of its switch-ons reached Tado, so nothing is handed back")
+        nxt = self._after_stop_text(run, now)
+        lines.append(
+            f"Hot water {what}{why_on} stopped by hand after "
+            f"{_hours_minutes(now - run.started_ts)}: {sent}; not counted as a reheat; no "
+            f"early, join, buffer or arrival run until {self._hhmm(self.hand_stop_until)}{nxt}")
+        lines.extend(served)
+        command = self._begin_stop(StopReason.STOPPED_BY_HAND, "stopped_by_hand", now, lines,
+                                   send=landed)
+        self._refresh_phase(now)
+        self._publish(now)
+        return Decision(command, lines, self._pop_finished())
+
+    def _after_stop_text(self, run: _Run, now: float) -> str:
+        """The end of a stop's line: the next scheduled run and its time, a
+        stopped full cycle's place (it stays pending and the next scheduled
+        run is it: a Now run and a buffer run are not), and a plain warning
+        when nothing reheats for long (2.28.7 review, MINOR-1): the next run
+        more than ``HAND_STOP_GAP_WARN_S`` away, or the 12-hour no-reheat
+        alert due before it (a stop is not a reheat, so the alert counts
+        from the reheat before it)."""
+        nxt = self._anchor_ts
+        if nxt is None:
+            return "; no hot water run is scheduled: press Now if you need one"
+        at = self._ahead_hhmm(nxt, now)
+        text = f"; the next scheduled run: {at}"
+        if run.full_cycle:
+            text += f"; the full cycle stays pending: the {at} run will be it"
+        base = self._no_reheat_base(now)
+        alert = None if base is None else base + self.cfg.no_heat_repair_s
+        alert_first = alert is not None and alert < nxt
+        if nxt - now > HAND_STOP_GAP_WARN_S or alert_first:
+            text += f"; no hot water run before {at}: press Now if you need one"
+            if alert_first:
+                text += (" (the 12-hour no-reheat alert comes at "
+                         f"{self._ahead_hhmm(max(alert, now), now)})")
+        return text
+
+    def _stop_refusal(self, held: bool) -> str | None:
+        """Why Stop cannot end anything now (None: it can)."""
+        if self._stop is not None:
+            return "hot water is already being handed back to Tado"
+        run = self._run
+        if run is None:
+            if self._mode_off:
+                return "hot water is switched off, Tado has it: no run of Roomstat's is on"
+            if self._vacation:
+                return "vacation is on: no run of Roomstat's is on"
+            if held:
+                return "hot water is switched off in the Tado app: no run of Roomstat's is on"
+            return "no hot water run of Roomstat's is on"
+        if run.observe_only:
+            # Heat someone else started (the Tado app, an automation) is left
+            # to run and observed: ending it is the owner's, in the app.
+            return ("the hot water on now was not started by Roomstat (the Tado app or an "
+                    "automation): end it in the Tado app")
+        if held:
+            # The app's off holds the zone off already; an ``auto`` would end
+            # it.  A run of ours waiting for it starts when it ends.
+            return ("hot water is switched off in the Tado app, so nothing of Roomstat's is on "
+                    f"(its run waiting for that off starts when it ends, until "
+                    f"{self._hhmm(self._held_deadline(run))})")
+        if self._mode_off or self._vacation:
+            return "hot water is being handed back to Tado"
+        if self._inflight is not None:
+            return "a command to Tado is still on its way: try again in a minute"
+        return None
+
+    @staticmethod
+    def _may_have_landed(run: _Run) -> bool:
+        """A switch-on of the run went out and may be on the zone (answered
+        ``ok`` or ``unknown``, out now, judged, or owed: an owed run's
+        switch-ons were each sent, and the proof that none landed may be the
+        zone's unavailability alone).  Only a run none of whose switch-ons
+        went out (each could not be sent, none tried yet, or voided by the
+        app's off) has nothing on the zone.  An ``auto`` too many costs one
+        Tado call and hands back to Tado's schedule, which is at Off; one
+        too few leaves the zone heating up to 75 min."""
+        return (run.live or run.confirmed or run.sending_ts is not None or run.sent > 0
+                or run.unlanded > 0 or bool(run.unavailable_sends))
+
+    def _serve_anchors_by_stop(self, now: float, lines: list[str]) -> None:
+        """Anchors that came due while the stopped run was on are served by
+        it: the owner stopped hot water, so none starts late seconds after
+        the press.  A full cycle due at one stays pending."""
+        if self._anchor_ts is None:
+            # (No idle step has placed it yet, e.g. a run restored and
+            # stopped before its first step: as ``_sync_anchor`` would.)
+            self._set_anchor(self._anchor_from if self._anchor_from is not None else now)
+            self._anchor_from = None
+        served = 0
+        for _ in range(_MAX_ANCHOR_STEPS):
+            ts = self._anchor_ts
+            if ts is None or ts > now:
+                break
+            if served < 3:
+                label = self.cfg.anchors[self._anchor_index]
+                lines.append(f"{label} run at {self._hhmm(ts)} not started: it came due during "
+                             "the run stopped by hand")
+            served += 1
+            self._consume_anchor(lines, "stopped")
+        else:
+            # (A controller restored after a long outage, Stop pressed before
+            # its first step: the anchor ahead of now, as ``_sync_anchor``.)
+            self._anchor_ts = None
+            self._set_anchor(now)
+        if served > 3:
+            lines.append(f"Hot water: {served - 3} more runs not started: they came due during "
+                         "the run stopped by hand")
+
+    def _hand_hold(self, now: float) -> bool:
+        """A stop by hand holds off the runs that start by themselves (early,
+        join, buffer, arrival) until ``hand_stop_until``."""
+        until = self.hand_stop_until
+        return until is not None and now < until
+
     def command_result(self, action: str, outcome: str | bool, now: float,
                        error: str | None = None) -> Decision:
         """The manager's answer to a command: ``outcome`` is ``ok``,
@@ -1102,6 +1317,16 @@ class HotWaterController:
             return f"yesterday {self._hhmm(ts)}"
         return self._dt(ts).strftime("%a %H:%M")
 
+    def _ahead_hhmm(self, ts: float, now: float) -> str:
+        """``HH:MM`` today, ``tomorrow HH:MM`` the day after, else the
+        weekday too (a time ahead of ``now``)."""
+        when, today = self._dt(ts).date(), self._dt(now).date()
+        if when == today:
+            return self._hhmm(ts)
+        if (when - today).days == 1:
+            return f"tomorrow {self._hhmm(ts)}"
+        return self._dt(ts).strftime("%a %H:%M")
+
     def _clock(self, now: float, lines: list[str]) -> None:
         last = self._last_step
         if last is None or now >= last - CLOCK_BACK_S:
@@ -1134,6 +1359,8 @@ class HotWaterController:
             self._verify.deadline_ts += delta
         if self.buffer_lockout_until is not None:
             self.buffer_lockout_until += delta
+        if self.hand_stop_until is not None:
+            self.hand_stop_until += delta
         if self._stale_since is not None:
             self._stale_since += delta
         for name in ("last_reheat",):
@@ -1360,7 +1587,8 @@ class HotWaterController:
         view = inp.view
         away = inp.someone_home is False
         # The vacation's own return was handled; the arrival run while away.
-        if (away and cfg.arrival_run and not self._arrival_done and self._arrival_due(inp)):
+        if (away and cfg.arrival_run and not self._arrival_done and not self._hand_hold(now)
+                and self._arrival_due(inp)):
             self._arrival_done = True
             return self._start(RunKind.ARRIVAL, now, lines, text="arrival run")
         if self._anchor_ts is None:
@@ -1394,9 +1622,11 @@ class HotWaterController:
             self._consume_anchor(lines, None)
             return self._start(RunKind.ANCHOR, now, lines, anchor_index=index,
                                text=f"{label} anchor")
-        if self._timed or view.stale or reduced_block or self._held_off:
+        if self._timed or view.stale or reduced_block or self._held_off or self._hand_hold(now):
             # (Switched off in the Tado app: no early, join or buffer run;
-            # the anchor's own run waits for that off to end.)
+            # the anchor's own run waits for that off to end.  Stopped by
+            # hand: none until ``hand_stop_until``; the anchor runs at its
+            # own time.)
             return None
         if not (self._gap_ok(now) and in_early_window(self._dt(now), anchor_dt,
                                                       cfg.early_window_s)):
@@ -1453,6 +1683,8 @@ class HotWaterController:
             return None
         if self.buffer_lockout_until is not None and now < self.buffer_lockout_until:
             return None
+        if self._hand_hold(now):
+            return None              # the owner stopped a run (``hand_stop_until``)
         # No reheat gap (owner, 6 Dec 2026): a reheat that ended minutes ago
         # leaves the cylinder near full, and the run then lasts while the
         # room calls (the judge reads neither S1 nor S2 for it); the lockout
@@ -2179,7 +2411,11 @@ class HotWaterController:
                     f": the store is at about {store:.0f} °C" if store is not None else ""))
             else:
                 self.full_cycle_pending = True
-                lines.append("The full cycle did not finish: the next run of any kind will be it")
+                if reason is not StopReason.STOPPED_BY_HAND:
+                    # (A stop by hand says where the cycle goes in its own
+                    # line: the next scheduled run.)
+                    lines.append("The full cycle did not finish: the next run of any kind will "
+                                 "be it")
         if reason is StopReason.NO_FLAME and not run.observe_only:
             self._account_no_flame(summary)
         elif reason is StopReason.COMMAND_FAILED:
@@ -2749,15 +2985,21 @@ class HotWaterController:
         from the clock at ``now``: ``last_reheat`` is only ever set by a
         completed step, so a failing step cannot move it, and a controller
         whose steps never completed counts from when it was first asked."""
+        base = self._no_reheat_base(now)
+        return base is not None and now - base >= self.cfg.no_heat_repair_s
+
+    def _no_reheat_base(self, now: float) -> float | None:
+        """What the 12-hour check counts from (None: switched off or on
+        vacation, no check): the later of the last reheat, the last
+        satisfied run and when the controller was last active."""
         if self._mode_off or self._vacation:
-            return False
+            return None
         since = self._active_since if self._active_since is not None else self._last_alive(now)
         last = self._last_reheat_ts()
         # A satisfied run (the cylinder did not ask for heat) is proof too,
         # once: the run after it is never satisfied as well.
         proofs = [t for t in (last, self.last_satisfied_ts) if t is not None]
-        base = max([since, *proofs])
-        return now - base >= self.cfg.no_heat_repair_s
+        return max([since, *proofs])
 
     def _take_lines(self) -> list[str]:
         lines, self._notes = self._notes, []
@@ -2782,6 +3024,7 @@ class HotWaterController:
             "last_full_cycle_basis": self.last_full_cycle_basis,
             "full_cycle_pending": self.full_cycle_pending,
             "buffer_lockout_until": self.buffer_lockout_until,
+            "hand_stop_until": self.hand_stop_until,
             "attempt_snapshot": self._attempt_snapshot,
             "last_buffer_end_ts": self._last_buffer_end_ts,
             "load_calling": sorted(self._load_calling),
@@ -2866,6 +3109,9 @@ class HotWaterController:
         lockout = _opt(data.get("buffer_lockout_until"))
         self.buffer_lockout_until = None if lockout is None else min(
             lockout, now + cfg.buffer_lockout_s)
+        # (A save from before 2.28.7: no stop by hand holding anything off.)
+        hold = _opt(data.get("hand_stop_until"))
+        self.hand_stop_until = None if hold is None else min(hold, now + cfg.hand_stop_hold_s)
         # (2.28.0 saves: no buffer run's end known, the estimate an estimate.)
         self._last_buffer_end_ts = _clamp(_opt(data.get("last_buffer_end_ts")), now)
         # The room's load (2.28.6; a save from before: none calling, none

@@ -12,11 +12,12 @@
  *   icon: mdi:sofa             # optional, defaults to the area icon
  *   heating_entity: sensor.x   # optional, found automatically for Tado
  *   hot_water_entity: water_heater.roomstat_hot_water   # optional, one more line
+ *                              # (with a Stop control while a run of Roomstat's is on)
  *
  * Served and registered by the roomstat integration; no resource to add.
  */
 
-const CARD_VERSION = "1.6.0";
+const CARD_VERSION = "1.7.0";
 
 const MODE_NAMES = {
   comfort: "Day",
@@ -186,12 +187,17 @@ const HOT_WATER_PHASES = {
   timed: "Timed runs",
   tado_off: "Off in the Tado app",
 };
-const hotWaterStatus = (hass, config) => {
+// The line in two parts: what hot water is doing, and whether it reports a
+// problem.  The card draws the problem as its own part that never shrinks, so
+// a narrow card cuts the text before it, never "· problem" (2.28.7 review).
+const hotWaterLine = (hass, config) => {
   const id = config.hot_water_entity;
   if (!id) return null;
   const st = hass.states[id];
-  if (!st || st.state === "unavailable" || st.state === "unknown") return "Hot water · unavailable";
-  if (st.state === "off") return "Hot water · Off";
+  if (!st || st.state === "unavailable" || st.state === "unknown") {
+    return { text: "Hot water · unavailable", problem: false };
+  }
+  if (st.state === "off") return { text: "Hot water · Off", problem: false };
   const a = st.attributes || {};
   // The weekly full cycle is named from the moment its run starts (the run's
   // own flag, not only the phase after the first cut-out).
@@ -214,8 +220,34 @@ const hotWaterStatus = (hass, config) => {
     text = next ? `Next ${next}` : "Idle";
   }
   const problem = Array.isArray(a.warnings) && a.warnings.some((w) => w !== "full_cycle_overdue");
-  return `Hot water · ${text}${problem ? " · problem" : ""}`;
+  return { text: `Hot water · ${text}`, problem };
 };
+const hotWaterStatus = (hass, config) => {
+  const line = hotWaterLine(hass, config);
+  return line === null ? null : `${line.text}${line.problem ? " · problem" : ""}`;
+};
+
+// The hot water row's Stop control (card 1.7.0; owner, 9 Dec 2026: "Add me a
+// button on the hot water card"): shown only while a run of Roomstat's is on
+// that Stop would end, by the integration's own word (``run_can_stop``: not
+// heat started in the Tado app, not a hand-back already on its way, not the
+// owner's off in the app), so a press is never refused for a reason the card
+// could have known.  It asks for no confirmation (only Boost does on this
+// card); it sits at the end of the hot water line, away from the mode
+// buttons, and a press there never starts the header's long-press.  Where
+// the line's text and the pill do not both fit, the pill wraps to a line of
+// its own under it (the row wraps), so the text keeps the whole width it has
+// without the pill (2.28.7 review: on a half-width phone card the pill had
+// cut the line to "Hot wa…" and hidden "· problem" for the whole run).
+const hotWaterCanStop = (hass, config) => {
+  const id = config.hot_water_entity;
+  if (!id) return false;
+  const st = hass.states[id];
+  return Boolean(st && st.state === "auto" && st.attributes && st.attributes.run_can_stop === true);
+};
+// What Stop calls: the integration's service (the same as the Stop button
+// entity), which hands the hot water back to Tado.
+const stopHotWater = (hass) => hass.callService("roomstat", "hot_water_stop", {});
 
 /* ------------------------------------------------------------------------ */
 /* Room state – everything the card shows, derived from hass in one place    */
@@ -274,6 +306,8 @@ function roomState(hass, config, ids) {
   else if (schedPreset) status = `Schedule · ${MODE_NAMES[schedPreset] || schedPreset}`;
   else status = MODE_NAMES[preset] || preset || "–";
 
+  const hotLine = hotWaterLine(hass, config);
+
   let color = COLORS.grey;
   if (off || summer || preset === "frost_protection") color = COLORS.grey;
   else if (heating) color = COLORS.red;
@@ -303,6 +337,9 @@ function roomState(hass, config, ids) {
     boostReturnsTo: a.boost_returns_to ?? null,
     boostReturnsToC: num(a.boost_returns_to_c),
     hotWater: hotWaterStatus(hass, config),
+    hotWaterText: hotLine ? hotLine.text : null,
+    hotWaterProblem: Boolean(hotLine && hotLine.problem),
+    hotWaterStop: hotWaterCanStop(hass, config),
   };
 }
 
@@ -463,6 +500,27 @@ const CARD_CSS = `
   .temps { display: flex; align-items: center; column-gap: 3px; white-space: nowrap; overflow: hidden; }
   .temps ha-icon { --mdc-icon-size: 13px; margin-bottom: 1px; }
   .status, .hotwater { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* The hot water line and, while a run of Roomstat's is on, its Stop pill at the right end.
+     The row wraps: the line is laid out at its full text width (at most the row's), so when the
+     text and the pill do not both fit the pill goes to a line of its own and the text keeps the
+     width it has without it.  The pill is 22 px, 3 px of it above the line box and none below,
+     so it keeps the header's bottom padding between it and the mode buttons: 3 px more height
+     beside the text, 23 px (19 + the 4 px row gap) on its own line. */
+  .hwrow { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 4px; min-width: 0; }
+  .hwrow[hidden] { display: none; }
+  .hwrow .hotwater { flex: 0 1 auto; min-width: 0; max-width: 100%; display: flex; }
+  .hotwater .hwtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* "· problem" never shrinks: a narrow card cuts the text before it. */
+  .hotwater .hwproblem { flex: 0 0 auto; white-space: pre; }
+  .hwstop { all: unset; box-sizing: border-box; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+    height: 22px; margin: -3px 0 0 auto; padding: 0 10px 0 7px; border-radius: 11px; cursor: pointer;
+    font-size: 12px; line-height: 16px; font-weight: 500; color: var(--primary-text-color);
+    background: rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.07); -webkit-tap-highlight-color: transparent; }
+  .hwstop[hidden] { display: none; }
+  .hwstop ha-icon { --mdc-icon-size: 16px; color: var(--red-color, #f44336); }
+  .hwstop:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+  .hwstop:active { filter: brightness(0.9); }
+  .hwstop.busy { opacity: 0.5; pointer-events: none; }
   .modes { display: flex; justify-content: space-between; gap: 6px; padding: 0 12px 12px; }
   .mode { all: unset; box-sizing: border-box; flex: 0 0 auto; display: flex; align-items: center; justify-content: center;
     width: 34px; height: 34px; border-radius: 17px; cursor: pointer; transition: background-color 180ms;
@@ -528,7 +586,8 @@ class RoomstatCard extends HTMLElement {
       computeHelper: (s) =>
         ({
           heating_entity: "Found automatically for Tado. Set it only if the % stays empty.",
-          hot_water_entity: "Adds a line with what the house's hot water is doing. Pick the Roomstat hot water entity.",
+          hot_water_entity:
+            "Adds a line with what the house's hot water is doing, with a Stop button while a run is on. Pick the Roomstat hot water entity.",
         })[s.name],
     };
   }
@@ -563,6 +622,7 @@ class RoomstatCard extends HTMLElement {
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    clearTimeout(this._stopSentTimer);
   }
 
   _build() {
@@ -576,7 +636,10 @@ class RoomstatCard extends HTMLElement {
             <div class="name"></div>
             <div class="line temps"></div>
             <div class="line status"></div>
-            <div class="line hotwater" hidden></div>
+            <div class="hwrow" hidden>
+              <div class="line hotwater"><span class="hwtext"></span><span class="hwproblem" hidden> · problem</span></div>
+              <button class="hwstop" hidden title="Stop the hot water run" aria-label="Stop the hot water run"><ha-icon icon="mdi:stop"></ha-icon><span>Stop</span></button>
+            </div>
           </div>
         </div>
         <div class="modes">
@@ -596,6 +659,10 @@ class RoomstatCard extends HTMLElement {
       temps: root.querySelector(".temps"),
       status: root.querySelector(".status"),
       hotWater: root.querySelector(".hotwater"),
+      hwText: root.querySelector(".hwtext"),
+      hwProblem: root.querySelector(".hwproblem"),
+      hwRow: root.querySelector(".hwrow"),
+      hwStop: root.querySelector(".hwstop"),
       modes: [...root.querySelectorAll(".mode")],
     };
     this._wireHold(this._el.head);
@@ -603,6 +670,17 @@ class RoomstatCard extends HTMLElement {
       if (ev.key === "Enter") this._moreInfo();
     });
     this._el.modes.forEach((btn) => btn.addEventListener("click", () => this._onMode(btn)));
+    // Stop sits inside the header: a press on it must not start the header's
+    // long-press (more-info) nor its Enter key.  Only those are kept from the
+    // header: its pointerup still cancels a hold begun beside the pill, and
+    // its contextmenu handler still keeps the browser's menu away.
+    const stop = this._el.hwStop;
+    stop.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    stop.addEventListener("keydown", (ev) => ev.stopPropagation());
+    stop.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._onHotWaterStop();
+    });
     this._built = true;
   }
 
@@ -666,8 +744,15 @@ class RoomstatCard extends HTMLElement {
       this._lastTemps = temps;
     }
     if (e.status.textContent !== s.status) e.status.textContent = s.status;
-    e.hotWater.hidden = s.hotWater === null;
-    if (s.hotWater !== null && e.hotWater.textContent !== s.hotWater) e.hotWater.textContent = s.hotWater;
+    e.hwRow.hidden = s.hotWater === null;
+    if (s.hotWaterText !== null && e.hwText.textContent !== s.hotWaterText) e.hwText.textContent = s.hotWaterText;
+    e.hwProblem.hidden = !s.hotWaterProblem;
+    if (e.hotWater.title !== (s.hotWater ?? "")) e.hotWater.title = s.hotWater ?? "";
+    e.hwStop.hidden = !s.hotWaterStop;
+    // A stop that went through keeps the pill busy until the state hides it
+    // (or 5 s pass): a second tap in between would only be refused.
+    if (!s.hotWaterStop) this._stopSent = false;
+    e.hwStop.classList.toggle("busy", Boolean(this._stopBusy || this._stopSent));
 
     for (const btn of e.modes) {
       const def = BUTTONS.find((b) => b.preset === btn.dataset.preset);
@@ -710,6 +795,36 @@ class RoomstatCard extends HTMLElement {
       );
     } finally {
       btn.classList.remove("busy");
+    }
+  }
+
+  async _onHotWaterStop() {
+    // One press at a time: a double tap calls the service once.  The class
+    // alone is not the guard (a render may toggle it), these fields are.
+    if (this._stopBusy || this._stopSent) return;
+    const btn = this._el.hwStop;
+    this._haptic("light");
+    this._stopBusy = true;
+    btn.classList.add("busy");
+    try {
+      await stopHotWater(this._hass);
+      this._stopSent = true;
+      clearTimeout(this._stopSentTimer);
+      this._stopSentTimer = setTimeout(() => {
+        this._stopSent = false;
+        if (this._hass) this._render();
+      }, 5000);
+    } catch (err) {
+      this.dispatchEvent(
+        new CustomEvent("hass-notification", {
+          detail: { message: err?.message || "Could not stop the hot water run" },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    } finally {
+      this._stopBusy = false;
+      btn.classList.toggle("busy", Boolean(this._stopSent));
     }
   }
 

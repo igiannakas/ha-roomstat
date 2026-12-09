@@ -1175,7 +1175,8 @@ class TestWatchdogAndLoop:
 class TestAttributes:
     EXPECTED = {
         "phase", "phase_reason", "run_kind", "run_started", "run_first_burn_min",
-        "run_first_burn_started_at", "run_full_cycle", "fill_gauge_pct", "store_estimate_c", "store_estimate_is_minimum",
+        "run_first_burn_started_at", "run_full_cycle", "run_can_stop", "fill_gauge_pct",
+        "store_estimate_c", "store_estimate_is_minimum",
         "last_reheat_at", "last_reheat_kind", "last_reheat_first_burn_min", "last_reheat_stored_kwh", "last_reheat_stored_kwh_low",
         "last_reheat_stop_reason", "last_reheat_gas_kwh", "next_run_at", "next_run_early_from",
         "last_full_cycle_at", "next_full_cycle_at", "full_cycle_pending",
@@ -1193,7 +1194,7 @@ class TestAttributes:
     def test_the_unrecorded_attributes_are_the_ones_that_move_within_a_run(self):
         assert water_heater.UNRECORDED == {
             "run_kind", "run_started", "run_first_burn_min", "fill_gauge_pct",
-            "run_first_burn_started_at", "run_full_cycle",
+            "run_first_burn_started_at", "run_full_cycle", "run_can_stop",
             "store_estimate_c", "buffer_attempts_today", "last_tado_command",
             "tado_calls_today", "warnings"}
         assert water_heater.UNRECORDED <= self.EXPECTED

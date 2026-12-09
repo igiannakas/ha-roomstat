@@ -125,6 +125,8 @@ class StopReason(StrEnum):
     COMMAND_FAILED = "command_failed"
     WATCHDOG = "watchdog"
     TIMED_DONE = "timed_done"
+    # The owner pressed Stop (2.28.7, ``HotWaterController.stop_by_hand``).
+    STOPPED_BY_HAND = "stopped_by_hand"
 
 
 # A run that ended here has put its heat in the cylinder: it counts as a
@@ -138,7 +140,9 @@ class StopReason(StrEnum):
 # switch-off, a failed command, the call ended by something else, a buffer
 # run ended because no room calls any more: how full it left the cylinder
 # depends on how full it was, so the next anchor still runs and S1 stops it
-# if the cylinder is full).
+# if the cylinder is full).  Nor a run stopped by hand (2.28.7): stopped at
+# any moment, from before the flame to past the first cut-out, it tells
+# nothing certain of the store, so nothing is booked that may not be there.
 _REHEATS = frozenset({
     StopReason.ALREADY_FULL, StopReason.EFFICIENT, StopReason.CUT_OUT,
     StopReason.CAP, StopReason.FULL_CYCLE_DONE, StopReason.FULL_CYCLE_CAP,

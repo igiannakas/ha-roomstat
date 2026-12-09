@@ -487,9 +487,109 @@ def test_a_card_without_the_option_has_no_row(tmp_path):
 
 def test_the_card_offers_and_draws_the_hot_water_row():
     """The editor picks a Roomstat water heater, the card has a line for it
-    that stays hidden without one, and the version says what changed."""
+    that stays hidden without one (the row with the Stop control since 1.7.0),
+    and the version says what changed."""
     js = _CARD.read_text(encoding="utf-8")
-    assert 'const CARD_VERSION = "1.6.0";' in js
+    assert 'const CARD_VERSION = "1.7.0";' in js
     assert 'name: "hot_water_entity", selector: { entity: { domain: "water_heater", integration: "roomstat" } }' in js
-    assert '<div class="line hotwater" hidden></div>' in js
-    assert "e.hotWater.hidden = s.hotWater === null;" in js
+    assert '<div class="hwrow" hidden>' in js
+    assert ('<div class="line hotwater"><span class="hwtext"></span>'
+            '<span class="hwproblem" hidden> · problem</span></div>') in js
+    assert "e.hwRow.hidden = s.hotWater === null;" in js
+
+
+# The hot water row's Stop control (2.28.7, card 1.7.0): shown only while the
+# water heater says a run of Roomstat's is on that Stop would end
+# (``run_can_stop``), and it calls ``roomstat.hot_water_stop``.
+_STOP_CASES = [
+    # A run of ours on, whatever its phase: Stop.
+    ({"state": "auto", "attributes": {"phase": "heating", "run_can_stop": True, "warnings": []}},
+     True),
+    ({"state": "auto", "attributes": {"phase": "calling", "run_can_stop": True, "warnings": []}},
+     True),
+    ({"state": "auto", "attributes": {"phase": "buffer_trial", "run_can_stop": True,
+                                      "warnings": []}}, True),
+    ({"state": "auto", "attributes": {"phase": "full_cycle", "run_full_cycle": True,
+                                      "run_can_stop": True, "warnings": []}}, True),
+    # Heat someone else started, a hand-back on its way, the app's off: no Stop.
+    ({"state": "auto", "attributes": {"phase": "heating", "run_can_stop": False,
+                                      "warnings": []}}, False),
+    ({"state": "auto", "attributes": {"phase": "tado_off", "run_can_stop": False,
+                                      "warnings": []}}, False),
+    ({"state": "auto", "attributes": {"phase": "idle", "run_can_stop": False, "warnings": []}},
+     False),
+    # An integration from before 2.28.7 (no attribute): never shown.
+    ({"state": "auto", "attributes": {"phase": "heating", "warnings": []}}, False),
+    # Only a real true counts.
+    ({"state": "auto", "attributes": {"phase": "heating", "run_can_stop": "true",
+                                      "warnings": []}}, False),
+    # Switched off or not reporting: no Stop, whatever a stale attribute says.
+    ({"state": "off", "attributes": {"phase": "off", "run_can_stop": True, "warnings": []}},
+     False),
+    ({"state": "unavailable", "attributes": {"run_can_stop": True}}, False),
+    (None, False),
+]
+
+_STOP_RUNNER = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const start = src.indexOf("const CARD_VERSION");
+const end = src.indexOf("\n}\n", src.indexOf("function roomState")) + 3;
+const { roomState, stopHotWater } = new Function(
+  src.slice(start, end) + "\nreturn { roomState, stopHotWater };")();
+const cases = JSON.parse(fs.readFileSync(0, "utf8"));
+const out = cases.map((c) => {
+  const hass = { states: { "climate.x": { state: "heat", attributes: { preset_mode: "comfort",
+                                                                       temperature: 20 } },
+                           ...(c.states || {}) } };
+  const s = roomState(hass, { entity: "climate.x", ...(c.config || {}) }, {});
+  return { stop: s.hotWaterStop, hotWater: s.hotWater };
+});
+const calls = [];
+const hass = { callService: (d, svc, data) => { calls.push([d, svc, data]); return Promise.resolve("ok"); } };
+stopHotWater(hass).then((r) => {
+  process.stdout.write(JSON.stringify({ out, calls, result: r }));
+});
+"""
+
+
+@pytest.mark.skipif(_NODE is None, reason="Node is not installed")
+def test_the_stop_control_shows_only_while_a_run_of_roomstats_can_be_stopped(tmp_path):
+    runner = tmp_path / "runner.js"
+    runner.write_text(_STOP_RUNNER)
+    payload = [{"config": {"hot_water_entity": _HW}, "states": {} if heater is None else {_HW: heater}}
+               for heater, _ in _STOP_CASES]
+    # A card without the hot water option never shows it, whatever the heater says.
+    payload.append({"states": {_HW: _STOP_CASES[0][0]}})
+    proc = subprocess.run(
+        [_NODE, str(runner), str(_CARD)], input=json.dumps(payload), capture_output=True,
+        text=True, timeout=30, check=True,
+    )
+    got = json.loads(proc.stdout)
+    for (_heater, shown), result in zip(_STOP_CASES, got["out"][:-1], strict=True):
+        assert result["stop"] is shown, (_heater, result)
+    assert got["out"][-1] == {"stop": False, "hotWater": None}
+    # Stop calls the integration's service, with nothing else.
+    assert got["calls"] == [["roomstat", "hot_water_stop", {}]]
+    assert got["result"] == "ok"
+
+
+def test_the_card_draws_and_wires_the_stop_control():
+    """The Stop pill sits in the hot water row, hidden until the state says
+    so, keeps its presses out of the header's long-press and Enter key, shows
+    a refusal as a notification, and asks for no confirmation (only Boost
+    does)."""
+    js = _CARD.read_text(encoding="utf-8")
+    assert ('<button class="hwstop" hidden title="Stop the hot water run" '
+            'aria-label="Stop the hot water run">') in js
+    assert "e.hwStop.hidden = !s.hotWaterStop;" in js
+    # Only the press itself and its keys are kept from the header: its
+    # pointerup still cancels a hold begun beside the pill, its contextmenu
+    # handler still keeps the browser's menu away.
+    assert 'stop.addEventListener("pointerdown", (ev) => ev.stopPropagation());' in js
+    assert 'stop.addEventListener("keydown", (ev) => ev.stopPropagation());' in js
+    assert '"pointerup", "contextmenu"].forEach' not in js
+    handler = js[js.index("async _onHotWaterStop()"):js.index("_moreInfo() {")]
+    assert "await stopHotWater(this._hass);" in handler
+    assert "hass-notification" in handler and "confirmDialog" not in handler
+    assert js.count("confirmDialog(") == 2          # its definition and Boost's call

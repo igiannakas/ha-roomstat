@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.6-blue)
+![Version](https://img.shields.io/badge/version-2.28.7-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -744,6 +744,20 @@ return pipes to see what the burner does. It is one entry for the house:
 **Buttons and services:** **Now** and **Full cycle now** start a run at once
 (`roomstat.hot_water_run`, with `full_cycle: true` for the cycle); they are
 refused while one is on, hot water is off or the house is on vacation.
+**Stop** (`roomstat.hot_water_stop`, and a Stop control on the room card's
+hot water line) ends the run Roomstat has on, of any kind, and hands hot
+water back to Tado (`auto`; nothing is sent if no switch-on of it reached
+Tado). The stopped run is not counted as a reheat, so the next scheduled run
+happens at its own time; a run whose time came while it was on is not
+started late; a weekly full cycle stays due and the next scheduled run is it
+(a Now run or a top-up is not); and no run starts by itself (early, join,
+top-up or arrival) for 30 minutes. So a stop can leave a long gap: stopping
+a morning run (or a Now run at 07:00) means nothing reheats until 14:00, and
+the 12-hour no-reheat alert may fire before then. The activity log names
+the next scheduled run, and says "press Now if you need one" when it is
+more than 6 hours away or the alert comes first. Stop is refused when no
+run of Roomstat's is on, including hot water started in the Tado app (end
+that in the app) and while hot water is off in the Tado app.
 
 **Boiler statistics** (same entry; the **Roomstat boiler**, **Roomstat gas**
 and **Roomstat hot water** devices):
@@ -909,7 +923,7 @@ entity: climate.living_room_thermostat
 | `name` | The title. Defaults to the area name. |
 | `icon` | The room icon. Defaults to the area icon. |
 | `heating_entity` | The valve's heating % sensor, if it isn't found automatically. |
-| `hot_water_entity` | The Roomstat hot water entity (`water_heater.roomstat_hot_water`). Adds a line under the status: `Hot water · Next 14:00`, `Heating · 12 min`, `Off` and so on, with `· problem` when hot water reports one. The minutes are counted from when the first burn began, and the weekly full cycle is named from the moment its run starts (`Full cycle · switching on`, `Full cycle · 9 min`). |
+| `hot_water_entity` | The Roomstat hot water entity (`water_heater.roomstat_hot_water`). Adds a line under the status: `Hot water · Next 14:00`, `Heating · 12 min`, `Off` and so on, with `· problem` when hot water reports one. The minutes are counted from when the first burn began, and the weekly full cycle is named from the moment its run starts (`Full cycle · switching on`, `Full cycle · 9 min`). While a run of Roomstat's is on, a **Stop** button at the end of the line stops it (`roomstat.hot_water_stop`; no confirmation, and not shown for hot water started in the Tado app); on a card too narrow for both it sits on its own line under the text, so the text is never shortened for it, and `· problem` is never the part cut off. |
 
 It shows the room and target temperature, the heating %, and what the room is
 doing. Buttons: Off, Night, Day, Boost and Schedule. During a Boost it shows

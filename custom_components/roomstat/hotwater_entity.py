@@ -1410,6 +1410,21 @@ class HotWaterManager:
             self._notify()
         return started, ("started" if started else reason)
 
+    async def async_stop_run(self) -> tuple[bool, str]:
+        """Stop the run of Roomstat's that is on (the Stop button and the
+        ``roomstat.hot_water_stop`` service): (stopped, why not).  Under the
+        lock, so it never interleaves with a step or a command in flight; the
+        hand-back goes out at once (``_async_apply``), with the outcome and
+        verify rules of any stop."""
+        async with self._lock:
+            now = time.time()
+            self._optional("water heater state", self._sync_water_heater, now)
+            decision = self.controller.stop_by_hand(now, tado_held_off=self.tado_held_off)
+            refused = decision.refused
+            await self._async_apply(decision)
+            self._notify()
+        return (refused is None), ("stopped" if refused is None else refused)
+
     async def async_add_gas_reading(self, m3: float, ts: float | None,
                                     force: bool) -> tuple[bool, str]:
         """A meter reading from the service: (recorded, why not)."""

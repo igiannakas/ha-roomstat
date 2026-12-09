@@ -141,9 +141,10 @@ REFERENCE_CALL_S = 83 * 60.0
 # The run kinds that earn a window against the old schedule.
 WINDOW_KINDS = ("anchor", "early", "join")
 # A run that ended for these reasons put no heat in the cylinder the old
-# schedule would have: no window credit.
+# schedule would have: no window credit.  (A run stopped by hand, 2.28.7, is
+# no reheat anyway; listed so that its reason alone says so.)
 NO_CREDIT_REASONS = ("no_flame", "command_failed", "watchdog", "sensors_stale",
-                     "mode_off", "vacation")
+                     "mode_off", "vacation", "stopped_by_hand")
 
 # The seed readings of the owner's meter (project doc gas-meter-readings.md),
 # local time = UTC in December.

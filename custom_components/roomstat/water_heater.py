@@ -40,7 +40,7 @@ VOLATILE = ("run_first_burn_min", "fill_gauge_pct", "store_estimate_c")
 # What changes within a run, or with the clock, or in a list: not recorded.
 UNRECORDED = frozenset({
     "run_kind", "run_started", "run_first_burn_min", "fill_gauge_pct", "store_estimate_c",
-    "run_first_burn_started_at", "run_full_cycle",
+    "run_first_burn_started_at", "run_full_cycle", "run_can_stop",
     "buffer_attempts_today", "last_tado_command", "tado_calls_today", "warnings",
 })
 
@@ -84,6 +84,10 @@ def hot_water_attributes(manager: Any, now: float) -> dict[str, Any]:
         # the burn goes on): the card works the minutes out from it.
         "run_first_burn_started_at": iso(ctl.run_first_burn_started_ts) if run is not None else None,
         "run_full_cycle": ctl.run_is_full_cycle if run is not None else None,
+        # A run of Roomstat's is on that Stop would end (the card's Stop
+        # control): it changes only with the phase, the run or its hand-back,
+        # so it adds no row of its own.
+        "run_can_stop": ctl.can_stop,
         "fill_gauge_pct": ctl.fill_gauge_pct(manager.observer.view(now)),
         "store_estimate_c": half_degrees(ctl.store_estimate_c(now)),
         # True from the end of any buffer run that saw a flame until the next

@@ -1268,6 +1268,17 @@ class HotWaterConfig:
         over the 5 Dec case from the regulator (28 s from its 0 %) and 44 s
         under 8 Dec from its 0 % (75 s from the regulator).
 
+    Stop by hand (2.28.7): hand_stop_hold_s: after the owner stops a run
+        (the Stop button, ``roomstat.hot_water_stop``), no run of Roomstat's
+        starts by itself for this long: no early or join start, no buffer
+        attempt, no arrival run.  An anchor still runs at its own time (a
+        run stopped by hand books no heat, so the next anchor is what makes
+        sure there is hot water), and the button and the service still start
+        a run.  30 min: the owner's buffer lockout and the late-anchor window,
+        the time a room's heat-up or cycling takes to pass; long enough that
+        a room's cut-out seconds after the press does not start a buffer
+        attempt, short enough that the next early window is not lost.
+
     Weekly full cycle (owner's decision): full_cycle_weekday (0 Monday,
         6 Sunday), full_cycle_anchor (index into ``anchors``: the 07:00
         run), full_cycle_interval_days, full_cycle_pause_s (a
@@ -1374,6 +1385,7 @@ class HotWaterConfig:
     buffer_room_gone_s: float = 180.0
     buffer_room_gone_min_s: float = 30.0
     buffer_min_spacing_s: float = 600.0
+    hand_stop_hold_s: float = 1800.0
     zone_unknown_keep_s: float = 600.0
     full_cycle_weekday: int = 6
     full_cycle_anchor: int = 0

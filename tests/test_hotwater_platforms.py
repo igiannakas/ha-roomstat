@@ -71,7 +71,7 @@ for _load in LOADS:
         SENSORS[f"sensor.{BOILER}_burn_{_load}_{_cond}_today"] = (
             "duration", "min", "total_increasing")
 BINARY = {f"binary_sensor.{HW}_calling": None, f"binary_sensor.{HW}_problem": "problem"}
-BUTTONS = [f"button.{HW}_now", f"button.{HW}_full_cycle_now"]
+BUTTONS = [f"button.{HW}_now", f"button.{HW}_full_cycle_now", f"button.{HW}_stop"]
 DAILY = [e for e, spec in SENSORS.items() if spec[2] == "total_increasing"
          and not e.endswith("_meter") and "gas_saving" not in e] + [
     f"sensor.{HW}_gas_saving_today"]

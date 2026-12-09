@@ -1,10 +1,11 @@
-"""The hot water services: ``roomstat.hot_water_run`` and
-``roomstat.add_gas_meter_reading``.
+"""The hot water services: ``roomstat.hot_water_run``,
+``roomstat.hot_water_stop`` (2.28.7) and ``roomstat.add_gas_meter_reading``.
 
 Registered once by the integration's ``async_setup`` (so they exist whether or
 not the hot water entry is loaded); a call with no hot water entry running is
 refused with a message that says so.  The work is the manager's
-(hotwater_entity.py): ``async_request_run`` and ``async_add_gas_reading``.
+(hotwater_entity.py): ``async_request_run``, ``async_stop_run`` and
+``async_add_gas_reading``.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from .const import DOMAIN, HW_DATA_KEY
 _LOGGER = logging.getLogger(__name__)
 
 SERVICE_HOT_WATER_RUN = "hot_water_run"
+SERVICE_HOT_WATER_STOP = "hot_water_stop"
 SERVICE_ADD_GAS_READING = "add_gas_meter_reading"
 
 ATTR_FULL_CYCLE = "full_cycle"
@@ -30,6 +32,7 @@ ATTR_AT = "at"
 ATTR_FORCE = "force"
 
 RUN_SCHEMA = vol.Schema({vol.Optional(ATTR_FULL_CYCLE, default=False): cv.boolean})
+STOP_SCHEMA = vol.Schema({})
 READING_SCHEMA = vol.Schema({
     vol.Required(ATTR_READING): vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False)),
     vol.Optional(ATTR_AT): cv.datetime,
@@ -55,6 +58,18 @@ async def _async_hot_water_run(call: ServiceCall) -> None:
         raise ServiceValidationError(
             f"Hot water run not started: {reason}",
             translation_domain=DOMAIN, translation_key="hw_run_refused",
+            translation_placeholders={"reason": reason},
+        )
+
+
+async def _async_hot_water_stop(call: ServiceCall) -> None:
+    """Stop the hot water run of Roomstat's that is on (the Stop button)."""
+    manager = _manager(call.hass)
+    stopped, reason = await manager.async_stop_run()
+    if not stopped:
+        raise ServiceValidationError(
+            f"Hot water not stopped: {reason}",
+            translation_domain=DOMAIN, translation_key="hw_stop_refused",
             translation_placeholders={"reason": reason},
         )
 
@@ -89,10 +104,13 @@ async def _async_add_gas_reading(call: ServiceCall) -> None:
 
 
 def async_register_services(hass: HomeAssistant) -> None:
-    """Register both services (safe to call again)."""
+    """Register the services (safe to call again)."""
     if not hass.services.has_service(DOMAIN, SERVICE_HOT_WATER_RUN):
         hass.services.async_register(DOMAIN, SERVICE_HOT_WATER_RUN, _async_hot_water_run,
                                      schema=RUN_SCHEMA)
+    if not hass.services.has_service(DOMAIN, SERVICE_HOT_WATER_STOP):
+        hass.services.async_register(DOMAIN, SERVICE_HOT_WATER_STOP, _async_hot_water_stop,
+                                     schema=STOP_SCHEMA)
     if not hass.services.has_service(DOMAIN, SERVICE_ADD_GAS_READING):
         hass.services.async_register(DOMAIN, SERVICE_ADD_GAS_READING, _async_add_gas_reading,
                                      schema=READING_SCHEMA)
