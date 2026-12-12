@@ -3365,6 +3365,96 @@ below come from the pipe recordings of 4-5 Dec 2026
   that the baby's bath is tested by hand that day (owner). A buffer run
   can bring it there on any day: the water heater's
   `store_estimate_is_minimum` and a line say so (see "Buffer runs").
+  **Two hours with the boiler burning are a full cycle** (2.28.9;
+  `RunJudge.cap_reason`, `HotWaterConfig.full_cycle_limit_burn_s` 5400 s,
+  not an option; owner, 12 Dec 2026: "I'd think that a simple - did we hit
+  2 hours - is enough to cover it no? The boiler is way oversized."). A
+  full cycle that reaches its limit (`full_cycle_timer_s`, 120 min) ends as
+  `FULL_CYCLE_CAP` (the existing reason: a reheat, store 59.0 °C, done,
+  `last_full_cycle_ts` its end, not pending, the next one due a week on)
+  when the flame burned at least 90 min while the run was on
+  (`RunJudge.burned_s`: each burn from the later of its flame and the
+  switch-on to the top of its last fall, a joined burn from the switch-on,
+  the open one to now; saved as `burned_s` / `burn_on_ts`, a 2.28.8 save
+  counts its first burn and an open later one from the save's last step).
+  `done_at_limit` / `limit_burned_s` (saved) tell it from the cut-out
+  rule's `FULL_CYCLE_CAP`; its basis is `limit` (`BASIS_LIMIT`), the line
+  `Hot water run ends: the full cycle's 120 min are up with the boiler
+  burning for 120 of them: done, first burn 145.0 min`. Under 90 min it
+  ends at `CAP` as before (pending; a reheat), the line `the run cap (the
+  boiler burned only 46 of 120 min, under the 90 a full cycle needs at its
+  limit)`. 90 min: half again the longest first burn recorded from a cool
+  cylinder (62.6 min, 7 Dec; 58.5 from empty, 5 Dec 13:00), so the cylinder
+  has had more than a reheat from empty at flow temperature, with room for
+  about five relights' anti-cycling waits (2.2-6.1 min) in the other 30;
+  it guards only against a flame that dropped out (a boiler fault). No
+  flow, gap or return test (the owner rejected a more complex rule): the
+  boiler modulates up to 25 kW, so a room sharing the burn never starves
+  the cylinder. A cut-out's rules still come first (60 min after a first
+  cut-out under an hour in). A restart past the timer judges the flame seen
+  before Home Assistant stopped (`cap_reason(last_ts)`), not the time it
+  was down. The timed mode (pipes stale) is unchanged: its 100-min cycle
+  was already done at its timer (`TIMED_DONE`), the same answer. An
+  ordinary or buffer run's cap, a stop by hand, and every recorded fixture
+  day (none has a full cycle reaching its limit: all four pipe days, 7
+  weekdays, both anchor sets, with and without the old windows, three tick
+  phases, compared with 2.28.8 line by line and command by command) are
+  unchanged. Evidence, 12 Dec 2026, the first weekly cycle: the 06:30
+  anchor joined the living room's burn at 06:15 (lit 25 min), the room at
+  100 % all morning, the boiler burned 146 min without a cut-out (flow
+  64-66, return levelling at 57-59 from 07:10, gap about 7); 2.28.8 ended
+  it at 08:15 at "the run cap", "the full cycle did not finish", and a
+  buffer attempt at 08:16 cut out at 08:27; the tap read 61.8 °C at 08:45
+  (one reading). Replayed in `tests/test_full_cycle_limit.py` (the bench
+  and the real manager). **The one-off repair** (`HotWaterManager.
+  _repair_full_cycle_at_limit` → `HotWaterController.
+  repair_full_cycle_at_limit`, at start, after the start line): a cycle a
+  build before 2.28.9 left pending at its limit counts as done, as of its
+  end, when the cycle is pending with no run or hand-back on,
+  `last_run_result` is `reheat`, the statistics' kept run that ended at
+  `last_own_reheat_ts` (within 1 s) is no buffer or outside run, ended at
+  `cap`, counted as a reheat, lasted 120 to 125 min (an ordinary run's cap
+  is 75 min; a restart past a timer ends a run at its restart time),
+  ended at most 7 days ago and after the last completed cycle, its first
+  burn spanned it (`first_burn_s` at least its length), and the statistics'
+  burn records give 90 min of flame inside it. One line (`The full cycle
+  of 08:15 counts as done: it ran its 120 min with the boiler burning for
+  120 of them (2.28.9)`); not pending afterwards, so it does not repeat;
+  never raises. The statistics as stored (the run's `cap`, the controller's
+  last reheat, the buffer run's) are not rewritten. **Not covered:** hot
+  water drawn during the cycle (no cylinder sensor), one tap reading as
+  the evidence, a boiler that burns at a low modulation for two hours
+  with a room taking most of it (the owner's judgement: the boiler is
+  oversized). A downgrade to 2.28.8 reads a 2.28.9 save (the judge's new
+  keys are ignored, the basis `limit` is a string it shows as it is, and
+  no new stop reason was added).
+- **The boiler's flow setting** (2.28.9; owner, 12 Dec 2026: "Can you also
+  make the boiler temperature configurable? Today we are targeting 64C I
+  believe in all the internal design assumptions?"). The option
+  `hw_flow_setting_c` (50-80 °C, default 64, `HotWaterConfig.
+  flow_setting_c`) already set S1 and S2. Now also, as offsets from it
+  (`parameters.observer_config_for`, built by the manager from the options;
+  an options change reloads the entry): the observer's cut-out range
+  `cutout_peak_c` = setting + 3.5 (`CUTOUT_PEAK_OVER_SETTING_C`; the boiler's
+  overheat cut-out sits a fixed step over its setting, peaks 68.3-70.9 at
+  64) and the start-up's burn under way `underway_flow_c` = setting - 6
+  (`UNDERWAY_FLOW_UNDER_SETTING_C`); and the fill gauge's full end, the
+  return's ceiling, setting - 2 (`GAUGE_FULL_UNDER_SETTING_C`, 62 at 64). At
+  64 every number is exactly as before (`observer_config_for(64)` equals
+  the defaults; tested). Not the setting's, left fixed: the observer's
+  rates, gaps and fall (pipe movement), the store fit (the coil's decay),
+  `condensing_return_c` 54 (flue-gas physics), the gas model (kW per K of
+  gap), the buffer judge (it reads the return measured before the attempt),
+  the statistics' reference profile (one recorded morning at 64; it cannot
+  be scaled honestly), and `STORE_C_BY_REASON` (display: what a stop leaves
+  depends on the cylinder's own thermostat, 60-65 °C, as much as on the
+  flow, so shifting it would be a guess). The texts that say 59-60 °C or
+  52-55 °C describe 64 °C and are not reworded. At a low setting the full
+  cycle cannot reach 60 °C (the cylinder cannot exceed the flow): no rule,
+  the option's help text says so. Tested in `tests/test_full_cycle_limit.py`
+  (a synthetic cut-out at the setting + 5 is one at 58 and 70; at 70 a peak
+  of 69, over the old 67.5, is not; S2 at the setting; the gauge; the
+  options through the real manager and a reload).
 - **Buffer runs** (`hw_buffer_lockout_min`, 30 min, the owner's choice): a
   room heat-up with a likely cut-out (the flow near its peak, the room
   boiler call alone) starts hot water to give the burner more to do. Judged
@@ -4965,7 +5055,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.8; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.9; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

@@ -533,8 +533,11 @@ async def eighth_rig(monkeypatch, *, fixed):
             return dataclasses.replace(cfg, buffer_room_gone_s=0.0), gas
 
         monkeypatch.setattr(hw_entity, "config_from_options", cfg_2285)
-        monkeypatch.setattr(hw_entity, "BoilerObserverConfig",
-                            functools.partial(params.BoilerObserverConfig, cutout_fall_c=0.0))
+        # (2.28.9: the manager builds the observer's settings from the
+        # boiler's flow setting.)
+        monkeypatch.setattr(hw_entity, "observer_config_for",
+                            lambda setting: dataclasses.replace(
+                                params.observer_config_for(setting), cutout_fall_c=0.0))
     start = utc(8, 4, 20)
     rig = await Rig.create(monkeypatch, start=start, start_entity=False, options={
         "hw_anchor_1": "06:30", "hw_anchor_2": "14:00", "hw_anchor_3": "21:00",

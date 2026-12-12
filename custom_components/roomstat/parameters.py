@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 # ---------------------------------------------------------------------------
 # Behavioural thresholds (climate-entity logic, independent of the PI engine)
@@ -1129,6 +1129,37 @@ class BoilerObserverConfig:
     condensing_return_c: float = 54.0
 
 
+# The boiler flow setting every recorded number was taken at (4-8 Dec 2026),
+# ``HotWaterConfig.flow_setting_c``'s default.
+REFERENCE_FLOW_SETTING_C = 64.0
+# The observer's thresholds that follow the setting (2.28.9; owner, 12 Dec
+# 2026: "make the boiler temperature configurable"), as offsets from it, so
+# that at 64 °C they are exactly the recorded values.  The boiler's overheat
+# cut-out sits a fixed step over the flow it is set to (peaks 68.3-70.9 °C
+# at 64, about 5 over it), so the cut-out range is the setting + 3.5 (67.5
+# at 64).  A burn already under way at start-up is told from a warm, cooling
+# loop by a flow near where the flame takes it, the setting less 6 (58 at
+# 64).  The rest is not the setting's: the rates and gaps are how pipes
+# move, the store fit is the coil's decay, and 54 °C is where flue gas
+# condenses (``condensing_return_c``), whatever the boiler is set to.
+CUTOUT_PEAK_OVER_SETTING_C = BoilerObserverConfig.cutout_peak_c - REFERENCE_FLOW_SETTING_C
+UNDERWAY_FLOW_UNDER_SETTING_C = REFERENCE_FLOW_SETTING_C - BoilerObserverConfig.underway_flow_c
+
+
+def observer_config_for(flow_setting_c: float,
+                        base: BoilerObserverConfig | None = None) -> BoilerObserverConfig:
+    """The observer's settings for a boiler set to ``flow_setting_c``: the
+    cut-out range and the start-up's burn under way follow it (see above);
+    a setting that is not a finite number keeps ``base`` as it is."""
+    base = base or BoilerObserverConfig()
+    if not isinstance(flow_setting_c, (int, float)) or isinstance(flow_setting_c, bool) \
+            or not math.isfinite(flow_setting_c):
+        return base
+    return replace(base,
+                   cutout_peak_c=flow_setting_c + CUTOUT_PEAK_OVER_SETTING_C,
+                   underway_flow_c=flow_setting_c - UNDERWAY_FLOW_UNDER_SETTING_C)
+
+
 @dataclass(frozen=True)
 class GasModelConfig:
     """The gas estimate from the pipes, calibrated by meter readings.
@@ -1180,7 +1211,8 @@ class HotWaterConfig:
         min before the anchor, and no scheduled run within 90 min of the
         last reheat (a buffer run asks for no gap since 2.28.1: owner, 6 Dec
         2026, "Let it start again if the room ends up cycling").  flow_setting_c: the flow setting the stop
-        rules read (64 °C).
+        rules read (64 °C); the observer's cut-out range and the fill gauge
+        follow it too (2.28.9, ``observer_config_for``).
 
     Stopping (``stop_mode``: adaptive, efficient, conservative or cut_out):
     full_ignore_s / full_window_s / full_gap_c / full_rise_c_per_min: rule
@@ -1286,6 +1318,9 @@ class HotWaterConfig:
         full_cycle_cap_after_cutout_s (60 min after the first cut-out
         counts as complete; the recorded windows complete 48-53 min after
         it), full_cycle_timer_s (the Tado timer of a full cycle, 120 min),
+        full_cycle_limit_burn_s (2.28.9: a full cycle that reaches its
+        120-min limit with the boiler burning for at least 90 min of it,
+        counted from the switch-on, is complete too; see below),
         full_cycle_overdue_grace_days (overdue after the interval plus
         this, and the next run of any kind becomes the full cycle).
 
@@ -1393,6 +1428,16 @@ class HotWaterConfig:
     full_cycle_pause_s: float = 300.0
     full_cycle_cap_after_cutout_s: float = 3600.0
     full_cycle_timer_s: float = 7200.0
+    # 2.28.9 (owner, 12 Dec 2026: "a simple - did we hit 2 hours - is
+    # enough"): a full cycle that reaches ``full_cycle_timer_s`` is complete
+    # when the flame burned at least this long while the run was on.  90 min
+    # (three quarters of the two hours): half again the longest first burn
+    # recorded from a cool cylinder (62.6 min, 7 Dec; 58.5 min from empty, 5
+    # Dec 13:00), so the cylinder has had more than a reheat from empty at
+    # flow temperature, and room for about five relights' anti-cycling waits
+    # (2.2-6.1 min each) in the other 30 min.  It guards only against a
+    # flame that dropped out (a boiler fault); 0 turns the rule off.
+    full_cycle_limit_burn_s: float = 5400.0
     full_cycle_overdue_grace_days: int = 2
     away_runs: str = "all"
     away_interval_s: float = 43200.0

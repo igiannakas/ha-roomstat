@@ -494,6 +494,13 @@ class TestCapNoFlameAndFullCycleEnds:
         step(judge, view(100), [on(100)])
         assert step(judge, view(4600)) is None
         assert step(judge, view(7199)) is None
+        # Burning since 100 s (2.28.9): its two hours are a full cycle.
+        assert step(judge, view(7200)) is Reason.FULL_CYCLE_CAP
+        assert judge.done_at_limit and judge.limit_burned_s == 7100.0
+
+    def test_a_full_cycles_cap_without_the_flame_is_the_run_cap(self):
+        judge = judge_of(full_cycle=True, cfg=cfg_with(full_cycle_limit_burn_s=0.0))
+        step(judge, view(100), [on(100)])
         assert step(judge, view(7200)) is Reason.CAP
 
     def test_no_flame_in_10_minutes(self):

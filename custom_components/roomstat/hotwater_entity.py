@@ -107,8 +107,8 @@ from .parameters import (
     COMMAND_REFRESH_MIN_AGE_S,
     ENTITY_MISSING_REPORT_S,
     HW_COMMAND_TIMEOUT_S,
-    BoilerObserverConfig,
     BoilerStatsConfig,
+    observer_config_for,
 )
 from .preheat import parse_arrival, parse_on_off
 from .regulation import MODE_COAST, MODE_HEAT, MODE_STOP
@@ -249,7 +249,9 @@ class HotWaterManager:
         self.hass = hass
         self.entry = entry
         self.cfg, self.gas_cfg = config_from_options(entry.options)
-        self.obs_cfg = BoilerObserverConfig()
+        # The cut-out range follows the boiler's flow setting (2.28.9); an
+        # options change reloads the entry, so this is built again then.
+        self.obs_cfg = observer_config_for(self.cfg.flow_setting_c)
         self.tz = dt_util.get_default_time_zone()
         self.observer = BurnerObserver(self.obs_cfg)
         self.controller = HotWaterController(self.cfg, self.tz, observer_cfg=self.obs_cfg)
@@ -522,6 +524,7 @@ class HotWaterManager:
             "Started: hot water %s%s%s", self.mode, ", on vacation" if self.vacation else "",
             f", run in progress ({self.controller.run.kind})" if resumed else "")
         self._log_lines(notes)
+        self._repair_full_cycle_at_limit(now)
         self._watch = None
         self._sync_water_heater(now)
         self._sync_rooms()
@@ -539,6 +542,20 @@ class HotWaterManager:
         self._enqueue(now, [])
         await self._async_drain()
         await self._async_save_state()
+
+    def _repair_full_cycle_at_limit(self, now: float) -> None:
+        """2.28.9, once: a full cycle a build before it left pending at its
+        two-hour limit with the boiler burning throughout counts as done
+        (``HotWaterController.repair_full_cycle_at_limit``, which says what
+        it matches on).  Contained: a repair that cannot be made is not."""
+        try:
+            line = self.controller.repair_full_cycle_at_limit(
+                self.stats.runs(), [(r.start_ts, r.end_ts) for r in self.stats.records()], now)
+        except Exception:  # noqa: BLE001 - never stop the start for a repair
+            _LOGGER.debug("The full cycle repair could not be made", exc_info=True)
+            return
+        if line:
+            self._log.info("%s", line)
 
     async def _async_on_ha_stop(self, _event: Any = None) -> None:
         """Home Assistant is stopping: save the state and the statistics now

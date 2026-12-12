@@ -162,7 +162,7 @@ given, and the observer's timestamps (``view.ts``) are the same clock.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 from enum import StrEnum
@@ -229,9 +229,12 @@ OUTSIDE_LAG_S = HW_STATE_LAG_S
 FAILED_RUNS_REPAIR = 3
 
 # The fill gauge: the return climbs from the mains-fed 35 °C to 62 °C as the
-# cylinder fills (design 5.2).
+# cylinder fills (design 5.2).  The full end is the return's ceiling, 2 °C
+# under the flow the boiler is set to (2.28.9: it follows
+# ``flow_setting_c``; 62 at the recorded 64).
 GAUGE_EMPTY_C = 35.0
 GAUGE_FULL_C = 62.0
+GAUGE_FULL_UNDER_SETTING_C = 64.0 - GAUGE_FULL_C
 
 _MAX_ANCHOR_STEPS = 400
 
@@ -255,6 +258,16 @@ RESULT_SATISFIED = "satisfied"
 RESULT_NO_FLAME = "no_flame"
 RESULT_FAILED = "failed"
 _RESULTS = (RESULT_REHEAT, RESULT_SATISFIED, RESULT_NO_FLAME, RESULT_FAILED)
+# ``last_full_cycle_basis`` of a full cycle complete at its two-hour limit
+# with the boiler burning for most of it (2.28.9); the others are "pause",
+# "cap" (60 min after the first cut-out) and "timed".
+BASIS_LIMIT = "limit"
+# The one-off repair of a full cycle a build before 2.28.9 left pending at
+# its limit (``repair_full_cycle_at_limit``): how far over the limit its end
+# may be (the step that ended it), and how old it may be (the burn records
+# are kept 7 days).
+REPAIR_LIMIT_SLACK_S = 300.0
+REPAIR_MAX_AGE_S = 7 * 86400.0
 
 
 class WarningLine(str):
@@ -899,15 +912,106 @@ class HotWaterController:
 
     def fill_gauge_pct(self, view: ObserverView) -> int | None:
         """How full the cylinder reads during the first burn: the return from
-        35 to 62 °C, as a percentage.  None outside a first burn, or when the
+        35 °C to 2 °C under the flow setting (62 °C at 64), as a percentage.  None outside a first burn, or when the
         picture cannot be used."""
         run = self._run
         if run is None or self._stop is not None or not run.judge.in_first_burn:
             return None
         if view.stale or view.return_c is None or not math.isfinite(view.return_c):
             return None
-        pct = (view.return_c - GAUGE_EMPTY_C) / (GAUGE_FULL_C - GAUGE_EMPTY_C) * 100.0
+        full_c = self.cfg.flow_setting_c - GAUGE_FULL_UNDER_SETTING_C
+        if not full_c > GAUGE_EMPTY_C + 1.0:
+            full_c = GAUGE_FULL_C
+        pct = (view.return_c - GAUGE_EMPTY_C) / (full_c - GAUGE_EMPTY_C) * 100.0
         return int(round(min(100.0, max(0.0, pct))))
+
+    def repair_full_cycle_at_limit(self, runs: Sequence[object],
+                                   burns: Sequence[tuple[float, float]],
+                                   now: float) -> str | None:
+        """Once, at start (2.28.9): a full cycle a build before 2.28.9 ended
+        at its two-hour limit with the boiler burning throughout, booked as
+        not finished (``cap``, the cycle pending), counts as done under the
+        new rule (:meth:`RunJudge.cap_reason`).  Returns the activity line,
+        or None when nothing matches; never raises.
+
+        ``runs``: the statistics' kept runs (``BoilerStats.runs()``: each a
+        run summary's dict).  ``burns``: (start, end) of the statistics'
+        burn records.  It matches only when every one of these holds, so it
+        cannot take an older or a different run:
+
+        - the cycle is pending, no run or hand-back is on, and the last run
+          of ours that was a reheat (``last_run_result`` ``reheat``, at
+          ``last_own_reheat_ts``) ended after the last completed cycle;
+        - the kept run that ended then (within 1 s) is not a buffer run or
+          heat from outside, ended at ``cap``, counted as a reheat, lasted
+          the full cycle's limit (``full_cycle_timer_s`` to 5 min over it:
+          an ordinary run's cap is ``run_cap_s``, 75 min; a restart past a
+          run's timer ends it at its restart time, which this window and the
+          burns below leave out), at most 7 days ago;
+        - its first burn spanned it (``first_burn_s`` at least its length);
+        - the burn records give the flame ``full_cycle_limit_burn_s`` or
+          more inside it (the new rule's own guard).
+
+        Done: the cycle is dated at the run's end (``last_full_cycle_ts``,
+        the next one due ``full_cycle_interval_days`` from it), its basis
+        ``limit``, nothing pending.  Nothing else changes (the last reheat,
+        the store estimate, the statistics as stored).  Once done the cycle
+        is not pending, so a second call changes nothing.
+        """
+        try:
+            return self._repair_full_cycle_at_limit(runs, burns, now)
+        except Exception:  # noqa: BLE001 - a repair that cannot be made is not made
+            return None
+
+    def _repair_full_cycle_at_limit(self, runs: Sequence[object],
+                                    burns: Sequence[tuple[float, float]],
+                                    now: float) -> str | None:
+        cfg = self.cfg
+        end = self._last_own_reheat_ts
+        if (not self.full_cycle_pending or self._run is not None or self._stop is not None
+                or self.last_run_result != RESULT_REHEAT or not _finite(end)
+                or not _finite(now) or not 0.0 <= now - end <= REPAIR_MAX_AGE_S
+                or cfg.run_cap_s >= cfg.full_cycle_timer_s
+                or not (_finite(cfg.full_cycle_limit_burn_s)
+                        and cfg.full_cycle_limit_burn_s > 0)):
+            return None
+        match = None
+        for item in runs:
+            if not isinstance(item, dict):
+                continue
+            stopped = item.get("stopped_ts")
+            if _finite(stopped) and abs(stopped - end) <= 1.0:
+                match = item
+        if match is None:
+            return None
+        started, first = match.get("started_ts"), match.get("first_burn_s")
+        if (match.get("kind") in (RunKind.BUFFER.value, RunKind.OUTSIDE.value)
+                or match.get("stop_reason") != StopReason.CAP.value
+                or match.get("counts_as_reheat") is not True
+                or not _finite(started) or not _finite(first)):
+            return None
+        stopped = float(match["stopped_ts"])
+        length = stopped - started
+        if not cfg.full_cycle_timer_s <= length <= cfg.full_cycle_timer_s + REPAIR_LIMIT_SLACK_S:
+            return None
+        if first < length:
+            return None
+        last = self.last_full_cycle_ts
+        if last is not None and last >= started:
+            return None
+        burned = 0.0
+        for burn in burns:
+            b0, b1 = burn
+            if _finite(b0) and _finite(b1):
+                burned += max(0.0, min(b1, stopped) - max(b0, started))
+        if burned < cfg.full_cycle_limit_burn_s:
+            return None
+        self.last_full_cycle_ts = stopped
+        self.last_full_cycle_basis = BASIS_LIMIT
+        self.full_cycle_pending = False
+        return (f"The full cycle of {self._hhmm(stopped)} counts as done: it ran its "
+                f"{length / 60:.0f} min with the boiler burning for "
+                f"{min(burned, length) / 60:.0f} of them (2.28.9)")
 
     def take_notes(self) -> list[str]:
         """Lines from restoring (a corrupt save, a run closed by its timer):
@@ -2309,6 +2413,7 @@ class HotWaterController:
         }.get(reason, reason.value)
         if run.kind is RunKind.BUFFER and reason is StopReason.CUT_OUT:
             nice = "a cut-out with hot water on"
+        nice = self._limit_words(run, reason) or nice
         left_s = run.judge.room_left_s
         if left_s is None and run.buffer is not None:
             left_s = run.buffer.room_left_s
@@ -2317,6 +2422,24 @@ class HotWaterController:
             nice = (f"the room's call ended ({names} stopped calling {left_s:.0f} s before a "
                     "cut-out: the room's valve closing, not a full cylinder)")
         return f"Hot water run ends: {nice}{burn}"
+
+    def _limit_words(self, run: _Run, reason: StopReason) -> str | None:
+        """A full cycle that reached its two-hour limit (2.28.9): done when
+        the boiler burned for most of it, else not finished, and why."""
+        judge = run.judge
+        burned = judge.limit_burned_s
+        need = self.cfg.full_cycle_limit_burn_s
+        if not run.full_cycle or burned is None or not (_finite(need) and need > 0):
+            return None       # (the rule off: the run cap, as before 2.28.9)
+        limit = self.cfg.full_cycle_timer_s / 60
+        minutes = burned / 60
+        if reason is StopReason.FULL_CYCLE_CAP and judge.done_at_limit:
+            return (f"the full cycle's {limit:.0f} min are up with the boiler burning for "
+                    f"{min(minutes, limit):.0f} of them: done")
+        if reason is StopReason.CAP:
+            return (f"the run cap (the boiler burned only {minutes:.0f} of {limit:.0f} min, "
+                    f"under the {need / 60:.0f} a full cycle needs at its limit)")
+        return None
 
     # -- the end of a run ----------------------------------------------
 
@@ -2405,6 +2528,9 @@ class HotWaterController:
                 self.last_full_cycle_basis = {
                     StopReason.FULL_CYCLE_DONE: "pause", StopReason.FULL_CYCLE_CAP: "cap",
                     StopReason.TIMED_DONE: "timed"}[reason]
+                if reason is StopReason.FULL_CYCLE_CAP and run.judge.done_at_limit:
+                    # Its two hours with the boiler burning (2.28.9).
+                    self.last_full_cycle_basis = BASIS_LIMIT
                 self.full_cycle_pending = False
                 store = summary.store_estimate_c
                 lines.append("Full cycle complete" + (
@@ -3238,7 +3364,10 @@ class HotWaterController:
         # (``_check_giveup``), however long Home Assistant was down.
         timer_running = run.live or run.sending_ts is not None
         if now >= timer_end and timer_running:
-            run.judge.finish(StopReason.CAP, now)
+            # A full cycle is judged on the flame seen before Home Assistant
+            # stopped (2.28.9): the time it was down is not known to have
+            # burned.
+            run.judge.finish(run.judge.cap_reason(min(run.judge.last_ts, timer_end)), now)
             summ = run.judge.summary()
             summ.kind = run.kind.value
             summ.started_ts = run.started_ts
@@ -3248,8 +3377,10 @@ class HotWaterController:
             lines: list[str] = []
             self._account(run, summ, now, lines)
             self._notes.extend(lines)
+            limit = self._limit_words(run, summ.stop_reason) if summ.stop_reason else None
             self._notes.append("Hot water: the run's Tado timer ran out while Home Assistant "
-                               "was down: counted as ended at its cap")
+                               "was down: counted as ended at its cap"
+                               + (f" ({limit})" if limit else ""))
             self._finished.append(summ)
             self.run = None
             return

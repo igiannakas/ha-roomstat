@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.8-blue)
+![Version](https://img.shields.io/badge/version-2.28.9-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -616,10 +616,17 @@ return pipes to see what the burner does. It is one entry for the house:
   **Configure → Weekly full cycle**): it carries on through the
   cycling to about 59–60 °C (the store reaches it at the first pause of 5
   minutes with only hot water calling, or 60 minutes after the first
-  cut-out). The rest of the week the cylinder sits at about 52–55 °C. A
+  cut-out). A cycle that reaches its two hours without a cut-out (a room
+  sharing the burn all along) is complete too, as long as the boiler burned
+  for at least 90 of the 120 minutes. The rest of the week the cylinder sits at about 52–55 °C. A
   cycle that is missed or interrupted stays pending and takes the next run
   (not a buffer run).
   Water at 59–60 °C can scald: test bath water on that day.
+- **The boiler's flow setting** (**Configure → Stopping a run**, 64 °C by
+  default): set it to what the boiler is set to. The stop rules read the
+  flow against it and the boiler's cut-out is looked for 3.5 °C over it.
+  The cylinder cannot get hotter than the water the boiler sends it: below
+  about 64 °C the weekly full cycle cannot reach 60 °C.
 - **Away:** all runs go on, plus an arrival run when someone is due within 45
   minutes or is close and the last reheat is over 4 hours old (**Reduced**
   gives one run every 12 hours instead). **Vacation** (the water heater's

@@ -325,6 +325,15 @@ class RunJudge:
         self._heavy = False
         # The full cycle.
         self._first_cut_out_ts: float | None = None
+        # The flame's time while the run was on (2.28.9): the burns that
+        # ended, and when the open one lit (a burn joined under way counts
+        # from the switch-on).  ``limit_burned_s``: what it was when a full
+        # cycle reached its limit (set then, for the stop's line and the
+        # basis); ``done_at_limit``: the limit counted as complete.
+        self._burned_s = 0.0
+        self._burn_on_ts: float | None = None
+        self.limit_burned_s: float | None = None
+        self.done_at_limit = False
         self._pause_open = False
         self._room_in_pause = False
         self._qualified = False
@@ -383,6 +392,41 @@ class RunJudge:
     def past_first_cut_out(self) -> bool:
         return self._first_cut_out_ts is not None
 
+    @property
+    def last_ts(self) -> float:
+        """The judge's last step (a save's: what was seen before a restart)."""
+        return self._last_ts
+
+    def burned_s(self, now: float) -> float:
+        """Seconds the flame burned while the run was on, up to ``now``:
+        the burns that ended (each from the later of its flame and the
+        switch-on to the top of its last fall) and the open one so far."""
+        total = self._burned_s
+        if self._burn_open and self._burn_on_ts is not None:
+            total += max(0.0, now - max(self._burn_on_ts, self.started_ts))
+        return max(0.0, total)
+
+    def cap_reason(self, now: float) -> StopReason:
+        """The run has reached its limit at ``now``: how it ends.
+
+        A full cycle whose flame burned at least ``full_cycle_limit_burn_s``
+        while it was on is complete (``FULL_CYCLE_CAP``, ``done_at_limit``;
+        2.28.9, owner, 12 Dec 2026: the boiler modulates up to 25 kW, so a
+        room sharing the burn never starves the cylinder, which gets
+        flow-temperature water for the whole two hours); one whose flame
+        dropped out is not (``CAP``, pending as before).  Any other run
+        ends at ``CAP``."""
+        if not self.full_cycle:
+            return StopReason.CAP
+        burned = self.burned_s(now)
+        self.limit_burned_s = burned
+        need = self._cfg.full_cycle_limit_burn_s
+        if _finite(need) and need > 0 and burned >= need:
+            self.done_at_limit = True
+            return StopReason.FULL_CYCLE_CAP
+        self.done_at_limit = False
+        return StopReason.CAP
+
     def first_burn_s(self, now: float) -> float | None:
         """The first burn so far (or whole), None before a flame."""
         if self._first_burn_s is not None:
@@ -431,6 +475,7 @@ class RunJudge:
             self._first_on_ts = view.flame_on_ts
             self._joined = view.flame_on_ts < self.started_ts
             self._burn_open = True
+            self._burn_on_ts = view.flame_on_ts
         for event in events:
             stop = self._take(event, pause_points)
             if stop is not None:
@@ -463,7 +508,7 @@ class RunJudge:
         self.started_ts += delta_s
         self._last_ts += delta_s
         for name in ("_first_on_ts", "_eff_since", "_eff_off_since", "_first_cut_out_ts",
-                     "_stopped_ts", "_room_end_since"):
+                     "_stopped_ts", "_room_end_since", "_burn_on_ts"):
             value = getattr(self, name)
             if value is not None:
                 setattr(self, name, value + delta_s)
@@ -495,6 +540,10 @@ class RunJudge:
                     and hot_water_only and event.pause_s is not None
                     and event.pause_s >= self._cfg.full_cycle_pause_s):
                 self._qualified = True
+        if not self._burn_open or self._burn_on_ts is None:
+            # A new burn (a flame read as the open burn carrying on, after a
+            # restart, keeps its start).
+            self._burn_on_ts = event.ts
         self._burn_open = True
         self._pause_open = False
         return None
@@ -511,7 +560,13 @@ class RunJudge:
             self._first_on_ts = None
             self._joined = False
             self._burn_open = False
+            self._burn_on_ts = None
             return None
+        if self._burn_on_ts is not None:
+            on = self._burn_on_ts
+            end = on + event.burn_s if event.burn_s is not None else event.ts
+            self._burned_s += max(0.0, end - max(on, self.started_ts))
+        self._burn_on_ts = None
         self._burn_open = False
         self._awaiting_end = True
         self._cut_out_flagged = event.likely_cut_out
@@ -581,7 +636,7 @@ class RunJudge:
         else:
             cap = cfg.run_cap_s
         if now - self.started_ts >= cap:
-            return StopReason.CAP
+            return self.cap_reason(now)
         # A stale picture cannot say the flame is missing (the controller's
         # timed mode runs such a run on its clock).
         if first_on is None and not view.stale and now - self.started_ts >= cfg.no_flame_s:
@@ -666,6 +721,8 @@ class RunJudge:
             "first_cut_out_ts": self._first_cut_out_ts, "pause_open": self._pause_open,
             "room_in_pause": self._room_in_pause, "qualified": self._qualified,
             "fit_c": self._fit_c, "room_end_since": self._room_end_since,
+            "burned_s": self._burned_s, "burn_on_ts": self._burn_on_ts,
+            "limit_burned_s": self.limit_burned_s, "done_at_limit": self.done_at_limit,
             "reason": self._reason.value if self._reason else None,
             "stopped_ts": self._stopped_ts, "last_ts": self._last_ts,
         }
@@ -701,6 +758,22 @@ class RunJudge:
         # (A save from before 2.28.1's hold: the hold starts again at the
         # first step that sees no zone calling.)
         judge._room_end_since = _opt(data.get("room_end_since"))
+        if "burned_s" in data:
+            judge._burned_s = max(0.0, _number(data["burned_s"]))
+            judge._burn_on_ts = _opt(data.get("burn_on_ts"))
+        else:
+            # A save from before 2.28.9: the first burn is known, later ones
+            # are not (counted as none: the safe side, a cycle reaching its
+            # limit on less is left pending as before).  An open burn after
+            # the first counts from the save's last step.
+            first_on, first_s = judge._first_on_ts, judge._first_burn_s
+            if judge._first_out_seen and first_on is not None and first_s is not None:
+                judge._burned_s = max(0.0, first_on + first_s - max(first_on, judge.started_ts))
+            if judge._burn_open:
+                judge._burn_on_ts = (first_on if not judge._first_out_seen
+                                     else _number(data.get("last_ts", judge.started_ts)))
+        judge.limit_burned_s = _opt(data.get("limit_burned_s"))
+        judge.done_at_limit = bool(data.get("done_at_limit", False))
         reason = data.get("reason")
         judge._reason = StopReason(reason) if reason else None
         judge._stopped_ts = _opt(data.get("stopped_ts"))
@@ -712,7 +785,7 @@ class RunJudge:
         self.started_ts = min(self.started_ts, now)
         self._last_ts = min(self._last_ts, now)
         for name in ("_first_on_ts", "_eff_since", "_eff_off_since", "_first_cut_out_ts",
-                     "_stopped_ts", "_room_end_since"):
+                     "_stopped_ts", "_room_end_since", "_burn_on_ts"):
             value = getattr(self, name)
             if value is not None and value > now:
                 setattr(self, name, now)

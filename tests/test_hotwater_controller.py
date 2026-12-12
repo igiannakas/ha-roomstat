@@ -1219,10 +1219,22 @@ class TestTheFullCycle:
         b2.step(60)
         assert b2.c.request(Kind.FULL_CYCLE, b2.now).command.timer_s == 7200
 
-    def test_a_timer_ending_a_cycle_without_a_cut_out_is_not_complete(self):
+    def test_a_timer_ending_a_cycle_without_a_cut_out_is_complete_when_it_burned(self):
+        # 2.28.9 (owner, 12 Dec 2026): two hours with the boiler burning
+        # throughout are a full cycle, cut-out or not (until then: pending).
         b = sunday_bench()
         b.burn(60, flow=62.0, ret=47.0)
         b.run_to(T(SUNDAY, 9, 0), flow=62.0, ret=47.0)          # 120 min: the timer
+        assert b.reasons[-1] == "full_cycle_cap"
+        assert not b.c.full_cycle_pending and b.c.last_full_cycle_ts == b.now
+        assert b.c.last_full_cycle_basis == C.BASIS_LIMIT
+
+    def test_a_timer_ending_a_cycle_whose_flame_dropped_out_is_not_complete(self):
+        b = sunday_bench()
+        b.burn(60, flow=62.0, ret=47.0)
+        b.run_to(b.now + 1800, flow=62.0, ret=47.0)
+        b.step(0, events=[out(b.now, fast=False, burn_s=1800.0)], lit=False)
+        b.run_to(T(SUNDAY, 9, 0), flow=50.0, ret=48.0)
         assert b.reasons[-1] == "cap"
         assert b.c.full_cycle_pending and b.c.last_full_cycle_ts is None
 
