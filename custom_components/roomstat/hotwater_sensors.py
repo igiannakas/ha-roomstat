@@ -143,6 +143,12 @@ def _last_reheat_attrs(manager: Any, now: float) -> dict[str, Any]:
             "stop_reason": last.stop_reason.value if last.stop_reason is not None else None,
             "gas_kwh": round(last.gas_kwh, 2) if last.gas_kwh else None,
             "store_estimate_c": last.store_estimate_c,
+            # The pipes at its stop (2.28.10, recorded to set against tap
+            # readings; the estimate does not read them): they change only
+            # with the last reheat.
+            "stop_return_c": last.stop_return_c,
+            "stop_flow_c": last.stop_flow_c,
+            "stop_shared": last.stop_shared,
         })
     return attrs
 

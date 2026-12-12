@@ -267,6 +267,10 @@ class TestStatesByPhase:
         assert attrs["first_burn_min"] == 14.3
         assert attrs["stored_kwh"] > attrs["stored_kwh_low"] > 0
         assert attrs["store_estimate_c"] == 53.0
+        # The pipes at the stop (2.28.10, recorded only): hot water alone.
+        assert attrs["stop_return_c"] == pytest.approx(57.7)
+        assert attrs["stop_flow_c"] == pytest.approx(65.11)
+        assert attrs["stop_shared"] is False
         assert value(rig, f"sensor.{HW}_last_first_burn") == 14.3
         assert 52.0 < value(rig, f"sensor.{HW}_store_estimate") <= 53.0
         runs = attrs["runs"]

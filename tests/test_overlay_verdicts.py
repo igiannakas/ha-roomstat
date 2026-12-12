@@ -371,7 +371,7 @@ class TestTheStoredEventsOf6And7Dec:
         stats = load(copy.deepcopy(once))
         saved = json.loads(json.dumps(stats.to_store()))
         assert S.SAVING_FROM_RUNS_KEY not in saved
-        assert S.migrate_store(1, 3, copy.deepcopy(saved)) == saved
+        assert S.migrate_store(1, 4, copy.deepcopy(saved)) == saved
         again = load(saved)
         assert [e.verdict for e in again.events()] == [e.verdict for e in stats.events()]
         assert again.day("2026-12-06").hw_saving_kwh == pytest.approx(2.49)

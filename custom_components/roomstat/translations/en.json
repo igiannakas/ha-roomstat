@@ -322,7 +322,7 @@
             "data_description": {
               "hw_stop_mode": "Adaptive stops a light run early (the cylinder was nearly full, or the burn reached the efficient point) and lets a heavy run go on to the boiler's first cut-out. Efficient always stops at the efficient point. Conservative stops later than efficient. Cut out always runs to the first cut-out.",
               "hw_heavy_first_burn_min": "A first burn at least this long is a heavy-use run: in adaptive mode it goes on to the first cut-out.",
-              "hw_flow_setting_c": "The boiler's flow temperature setting. The stop rules read the flow against it, and the boiler's cut-out is looked for at 3.5 °C over it, so set it to what the boiler is set to. The cylinder cannot get hotter than the water the boiler sends it: below about 64 °C the weekly full cycle cannot reach the 60 °C it is meant for, so check the bath water by hand."
+              "hw_flow_setting_c": "The boiler's flow temperature setting. The stop rules read the flow against it, and the boiler's cut-out is looked for at 3.5 °C over it, so set it to what the boiler is set to. The cylinder cannot get hotter than the water the boiler sends it: set below 60 °C, the weekly full cycle cannot reach the 60 °C it is meant for, so check the bath water by hand."
             }
           },
           "full_cycle": {

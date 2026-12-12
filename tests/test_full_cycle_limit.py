@@ -58,8 +58,11 @@ class TestTheJudgeAtTheLimit:
         assert step(judge, view(LIMIT)) is Reason.FULL_CYCLE_CAP
         assert judge.done_at_limit and judge.limit_burned_s == LIMIT - 60
         summary = judge.summary()
-        assert summary.counts_as_reheat
+        assert summary.counts_as_reheat and summary.full_cycle
         assert summary.store_estimate_c == J.STORE_C_BY_REASON[Reason.FULL_CYCLE_CAP]
+        # Recorded, not used (2.28.10): the pipes at the stop, hot water alone.
+        assert (summary.stop_return_c, summary.stop_flow_c, summary.stop_shared) == \
+            (50.0, 60.0, False)
 
     def test_a_joined_burn_counts_only_from_the_switch_on(self):
         judge = judge_of(full_cycle=True, kind="join", skip=True)
@@ -576,6 +579,16 @@ class TestThroughTheManager:
         assert ctl.last_full_cycle_ts == T(SATURDAY, 8, 15)
         run = rig.manager.stats.runs()[-1]
         assert run["stop_reason"] == "full_cycle_cap" and run["counts_as_reheat"]
+        # 2.28.10: the full cycle claims no saving though it started as a
+        # join run; the pipes at its stop are recorded (a room shared the
+        # burn), the estimate is the table's.
+        assert run["full_cycle"] is True and run["done"]
+        assert (run["saving_kwh"], run["saving_low_kwh"], run["saving_high_kwh"]) == (0, 0, 0)
+        assert run["store_estimate_c"] == 59.0
+        assert (run["stop_return_c"], run["stop_flow_c"], run["stop_shared"]) == \
+            (57.5, 64.5, True)
+        assert rig.manager.stats.day(rig.manager.stats._day_of(T(SATURDAY, 8, 15))) \
+            .hw_saving_kwh == 0.0
 
     @aio
     async def test_a_2_28_8_save_is_repaired_once_at_start(self, monkeypatch):

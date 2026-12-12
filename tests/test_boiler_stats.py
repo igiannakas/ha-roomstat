@@ -137,7 +137,8 @@ class Run(SimpleNamespace):
         return {"kind": self.kind, "started_ts": self.started_ts, "stopped_ts": self.stopped_ts,
                 "stop_reason": self.stop_reason, "first_burn_s": 300.0, "heavy": False,
                 "stored_kwh": [1.0, 1.4], "store_estimate_c": 53.0, "gas_kwh": self.gas_kwh,
-                "counts_as_reheat": self.counts_as_reheat}
+                "counts_as_reheat": self.counts_as_reheat,
+                "full_cycle": bool(getattr(self, "full_cycle", False))}
 
 
 def summary(kind="anchor", started=1_000_000.0, stopped=1_000_600.0, reason="efficient",
@@ -1962,7 +1963,7 @@ class TestMigration:
 
     def test_the_current_version(self):
         assert (S.STORE_KEY, S.STORE_VERSION, S.STORE_MINOR_VERSION) == \
-            ("roomstat.boiler_stats", 1, 3)
+            ("roomstat.boiler_stats", 1, 4)
 
     def test_1_0_gains_the_saving_fields(self):
         data = S.migrate_store(1, 0, self.v10())
@@ -1986,7 +1987,7 @@ class TestMigration:
 
     def test_the_current_version_is_left_alone(self):
         data = self.busy_store()
-        assert S.migrate_store(1, 3, data) == data
+        assert S.migrate_store(1, 4, data) == data
 
     def busy_store(self):
         return {"days": {"2026-12-05": {"saving_kwh": 2.0}}, "runs": [{"saving_kwh": 1.0}]}

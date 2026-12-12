@@ -91,7 +91,7 @@ Store
 -----
 :meth:`BoilerStats.to_store` / :meth:`BoilerStats.from_store` are the
 ``roomstat.boiler_stats`` Store's data (``STORE_VERSION`` 1,
-``STORE_MINOR_VERSION`` 3; :func:`migrate_store` is its migrate function).
+``STORE_MINOR_VERSION`` 4; :func:`migrate_store` is its migrate function).
 Nothing in it is large per recorded attribute: it is Store data only.
 """
 from __future__ import annotations
@@ -119,7 +119,7 @@ from .parameters import (
 
 STORE_KEY = "roomstat.boiler_stats"
 STORE_VERSION = 1
-STORE_MINOR_VERSION = 3
+STORE_MINOR_VERSION = 4
 
 # The regulator's mode names (regulation.MODE_HEAT / MODE_COAST).
 MODE_HEAT = "heat"
@@ -145,6 +145,14 @@ WINDOW_KINDS = ("anchor", "early", "join")
 # no reheat anyway; listed so that its reason alone says so.)
 NO_CREDIT_REASONS = ("no_flame", "command_failed", "watchdog", "sensors_stale",
                      "mode_off", "vacation", "stopped_by_hand")
+# A saved run from before 2.28.10 does not say whether it was the weekly full
+# cycle (``run_was_full_cycle``): one that ended as a full cycle, or ran
+# longer than an ordinary run can (the 75-min cap, plus 5 min for the
+# commands), is taken as one.  Conservative: a run that only looks that long
+# (a restart past its timer ends it at the restart time) loses its window
+# credit, never gains one.
+FULL_CYCLE_REASONS = ("full_cycle_done", "full_cycle_cap")
+FULL_CYCLE_INFER_MIN_S = HotWaterConfig().run_cap_s + 300.0
 
 # The seed readings of the owner's meter (project doc gas-meter-readings.md),
 # local time = UTC in December.
@@ -1006,12 +1014,48 @@ class GasModel:
         return model
 
 
+def _opt_finite_or_none(value: object) -> float | None:
+    """A finite number (not a bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if _finite(value) else None
+
+
+def run_was_full_cycle(run: object) -> bool:
+    """Whether a saved run (a dict, or an object with the same fields) was
+    the weekly full cycle: its own ``full_cycle`` flag when it has one (a
+    real bool, saved since 2.28.10), else inferred (``FULL_CYCLE_REASONS``,
+    ``FULL_CYCLE_INFER_MIN_S``).  Never raises: what cannot be read is no
+    full cycle."""
+    def field(name: str) -> object:
+        return run.get(name) if isinstance(run, dict) else getattr(run, name, None)
+    try:
+        flag = field("full_cycle")
+        if isinstance(flag, bool):
+            return flag
+        reason = field("stop_reason")
+        reason = getattr(reason, "value", reason)
+        if reason in FULL_CYCLE_REASONS:
+            return True
+        started, stopped = field("started_ts"), field("stopped_ts")
+        if (isinstance(started, (int, float)) and isinstance(stopped, (int, float))
+                and not isinstance(started, bool) and not isinstance(stopped, bool)
+                and _finite(started) and _finite(stopped)):
+            return stopped - started > FULL_CYCLE_INFER_MIN_S
+    except Exception:  # noqa: BLE001 - not readable: no full cycle
+        return False
+    return False
+
+
 def run_saving(kind: str, reason: object, counts_as_reheat: bool,
-               cfg: BoilerStatsConfig) -> tuple[float, float, float]:
+               cfg: BoilerStatsConfig, *, full_cycle: bool = False) -> tuple[float, float, float]:
     """A finished run's saving against the old schedule: (central, low,
     high), never negative.  A window kind (anchor, early, join) that counts
     as a reheat earns one window's ``window_saving_*``; anything else,
-    the weekly full cycle included, nothing.
+    the weekly full cycle included, nothing.  ``full_cycle``: the run was
+    the weekly full cycle, whatever kind it started as (2.28.10: until then
+    a full cycle that started as an anchor, early or join run earned the
+    window; 12 Dec 2026, the 06:15 join run).
 
     The full cycle claims no saving (2.28.5 review, MINOR 1): it is extra
     heat on purpose, for hygiene, and the window figure is already net of a
@@ -1019,7 +1063,8 @@ def run_saving(kind: str, reason: object, counts_as_reheat: bool,
     well (until then: the window less its tail, 0.83 - 3 = -2.2 kWh on a
     Sunday) counted that cycling twice and made a day's saving negative."""
     reason = getattr(reason, "value", reason)
-    if reason in NO_CREDIT_REASONS or not counts_as_reheat or kind not in WINDOW_KINDS:
+    if (full_cycle or reason in NO_CREDIT_REASONS or not counts_as_reheat
+            or kind not in WINDOW_KINDS):
         return 0.0, 0.0, 0.0
     return cfg.window_saving_kwh, cfg.window_saving_low_kwh, cfg.window_saving_high_kwh
 
@@ -1043,7 +1088,11 @@ def migrate_store(old_major: int, old_minor: int, data: dict) -> dict:
     its range (``saving_low_kwh``, ``saving_high_kwh``), and the days'
     savings are summed again from the runs when the statistics are loaded
     (``SAVING_FROM_RUNS_KEY``).  Burn records gained ``out_ts`` in 1.2
-    (None in older saves).  A newer minor version (a downgrade) is passed
+    (None in older saves).  1.4 (2.28.10): every finished run's saving is
+    worked out again with the full cycle claiming nothing whatever kind it
+    started as (:func:`run_was_full_cycle` infers it for a run saved before),
+    and the days' savings summed again from the runs.  A newer minor version
+    (a downgrade) is passed
     through: its extra keys are ignored.  A newer major version cannot be
     read (``ValueError``: the Store then starts the statistics afresh).
     """
@@ -1073,6 +1122,9 @@ def migrate_store(old_major: int, old_minor: int, data: dict) -> dict:
                                                cfg)
             except Exception:  # noqa: BLE001 - the events stay as saved
                 data["events"] = events
+    if old_minor < 4:
+        # 1.3's re-base (2.28.5's figures) and 1.4's (the full cycle claims
+        # nothing) are one: each run contained, the days summed again on load.
         runs = data.get("runs")
         if isinstance(runs, list):
             data["runs"] = [_rebase_run(r, old_minor, cfg) for r in runs]
@@ -1081,7 +1133,8 @@ def migrate_store(old_major: int, old_minor: int, data: dict) -> dict:
 
 
 def _rebase_run(run: object, old_minor: int, cfg: BoilerStatsConfig) -> object:
-    """A saved run's saving with 2.28.5's figures.  A run not yet booked
+    """A saved run's saving with 2.28.5's figures, the full cycle earning
+    nothing (2.28.10, :func:`run_was_full_cycle`).  A run not yet booked
     (``done`` False) is booked when the statistics carry on; one from a 1.0
     save was never booked (0, as the 1.1 migration left it).  One that
     cannot be read is returned untouched (the loader drops it)."""
@@ -1097,7 +1150,8 @@ def _rebase_run(run: object, old_minor: int, cfg: BoilerStatsConfig) -> object:
             out.update({"saving_kwh": value, "saving_low_kwh": value, "saving_high_kwh": value})
             return out
         central, low, high = run_saving(kind, run.get("stop_reason"),
-                                        bool(run.get("counts_as_reheat", False)), cfg)
+                                        bool(run.get("counts_as_reheat", False)), cfg,
+                                        full_cycle=run_was_full_cycle(run))
         out.update({"saving_kwh": round(central, 4), "saving_low_kwh": round(low, 4),
                     "saving_high_kwh": round(high, 4)})
         return out
@@ -1950,7 +2004,8 @@ class BoilerStats:
                 day["saving_high_kwh"] += high
 
     def _run_saving(self, summary) -> tuple[float, float, float]:
-        return run_saving(summary.kind, summary.stop_reason, summary.counts_as_reheat, self.cfg)
+        return run_saving(summary.kind, summary.stop_reason, summary.counts_as_reheat, self.cfg,
+                          full_cycle=run_was_full_cycle(summary))
 
     def runs(self) -> list[dict]:
         """The kept runs: the summary's fields plus the saving estimate."""
@@ -2183,6 +2238,12 @@ class _SavedRun:
         self.counts_as_reheat = bool(data.get("counts_as_reheat", False))
         outcome = data.get("outcome")
         self.outcome = outcome if isinstance(outcome, str) else None
+        # The pipes at the stop (2.28.10, recorded for calibration).
+        self.stop_return_c = _opt_finite_or_none(data.get("stop_return_c"))
+        self.stop_flow_c = _opt_finite_or_none(data.get("stop_flow_c"))
+        shared = data.get("stop_shared")
+        self.stop_shared = shared if isinstance(shared, bool) else None
+        self.full_cycle = run_was_full_cycle(data)
         if self.stopped_ts is None:
             raise ValueError("a saved run has stopped")
 
@@ -2197,4 +2258,8 @@ class _SavedRun:
                 "stored_kwh": list(self.stored_kwh) if self.stored_kwh else None,
                 "store_estimate_c": self.store_estimate_c, "gas_kwh": self.gas_kwh,
                 "counts_as_reheat": self.counts_as_reheat,
-                **({"outcome": self.outcome} if self.outcome is not None else {})}
+                **({"outcome": self.outcome} if self.outcome is not None else {}),
+                **({"stop_return_c": self.stop_return_c, "stop_flow_c": self.stop_flow_c,
+                    "stop_shared": self.stop_shared}
+                   if self.stop_return_c is not None or self.stop_flow_c is not None else {}),
+                "full_cycle": self.full_cycle}

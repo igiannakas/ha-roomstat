@@ -77,7 +77,26 @@ recorded 75-min windows reach it 48-53 min after their first cut-out:
 The store without a cylinder sensor: a pause in which only hot water called
 gives a fit (:func:`boiler.loop_decay_estimate`); a run that stops at the
 first burn has no such pause, so the design's figure for its stopping point
-stands in (``STORE_C_BY_REASON``).
+stands in (``STORE_C_BY_REASON``, figures for a 64 °C flow setting, not
+scaled).
+
+The pipes at the stop are recorded, not used (2.28.10; owner, 12 Dec 2026:
+"Keep the table and we will get more readings today to populate it"):
+``RunSummary.stop_return_c`` / ``stop_flow_c`` and ``stop_shared``, data to
+set against tap readings.  A stop in a lit burn (S1, S2, a full cycle's
+limit or cap in a burn; the burn lit ``full_ignore_s`` or more, past the
+pipes' mixing) takes the stopping step's readings; a stop after a burn
+ended (a cut-out, a cap between burns) the run's last burn's readings at
+the flow's peak (``BurnerEvent.peak_return_c`` / ``peak_flow_c``: the last
+reading of the steady burn, before the pump carries the last hot slug round
+and the return climbs for 20-60 s).  ``stop_shared``: a watched zone called
+(or was not known) at a step of that burn, or the run joined it under way.
+None when not usable: a stale view, a burn still mixing, a value that is not
+finite, a stop decided away from the judge's own step (a restart past the
+timer, a buffer verdict taken before the step's update).  Set against the
+fixture's taps, return + 0 read 4.0-7.8 °C above them at hot-water-only
+stops (the coil's outlet is warmer than the water the taps draw), so the
+estimate stays on the table.
 
 Buffer judge (:class:`BufferJudge`, section 3.4): a switch-on made at a room's
 cut-out is judged from the first relight after it.  The flame stays on for
@@ -226,6 +245,15 @@ class RunSummary:
     # ``no_flame`` (the zone showed it, the boiler did not fire) or
     # ``unconfirmed`` (the zone never showed it); None for any other end.
     outcome: str | None = None
+    # The pipes at the stop (2.28.10, recorded for calibration, read by
+    # nothing in control; module docstring): the return and the flow, and
+    # whether a room shared that burn.  None when not usable.
+    stop_return_c: float | None = None
+    stop_flow_c: float | None = None
+    stop_shared: bool | None = None
+    # The run was the weekly full cycle (2.28.10: it claims no saving
+    # against the old schedule, whatever kind of run it started as).
+    full_cycle: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -237,6 +265,10 @@ class RunSummary:
             "store_estimate_c": self.store_estimate_c, "gas_kwh": self.gas_kwh,
             "counts_as_reheat": self.counts_as_reheat,
             **({"outcome": self.outcome} if self.outcome is not None else {}),
+            **({"stop_return_c": self.stop_return_c, "stop_flow_c": self.stop_flow_c,
+                "stop_shared": self.stop_shared}
+               if self.stop_return_c is not None or self.stop_flow_c is not None else {}),
+            "full_cycle": self.full_cycle,
         }
 
     @classmethod
@@ -255,6 +287,10 @@ class RunSummary:
             gas_kwh=_number(data.get("gas_kwh", 0.0)),
             counts_as_reheat=bool(data.get("counts_as_reheat", False)),
             outcome=outcome if isinstance(outcome := data.get("outcome"), str) else None,
+            stop_return_c=_opt_finite(data.get("stop_return_c")),
+            stop_flow_c=_opt_finite(data.get("stop_flow_c")),
+            stop_shared=shared if isinstance(shared := data.get("stop_shared"), bool) else None,
+            full_cycle=data.get("full_cycle") is True,
         )
 
 
@@ -338,6 +374,20 @@ class RunJudge:
         self._room_in_pause = False
         self._qualified = False
         self._fit_c: float | None = None
+        # The pipes at the stop (2.28.10, recorded only): whether the open
+        # burn had a room calling (or a zone not known) at any step, or was
+        # joined under way; this step's readings while a burn of the run is
+        # lit past its mixing (None otherwise, not saved: a stop decided
+        # away from a step has no picture); the run's last ended burn's
+        # readings at its peak and whether it was shared; and what the stop
+        # recorded (``_at_stop``: return, flow, shared; None before it).
+        self._burn_shared = False
+        self._step_hw_only = False
+        self._lit_pipes: tuple[float, float] | None = None
+        self._last_out_return_c: float | None = None
+        self._last_out_flow_c: float | None = None
+        self._last_out_shared = True
+        self._at_stop: tuple[float | None, float | None, bool | None] | None = None
         # A buffer run: since when no watched zone has called (None: one calls).
         self._room_end_since: float | None = None
         # A buffer run's cut-out read as the room's load going (2.28.6): the
@@ -467,8 +517,12 @@ class RunJudge:
         now = view.ts
         self._last_ts = now
         self._load_left_ts = load_left_ts
+        self._lit_pipes = None
+        self._step_hw_only = hot_water_only and not zone_unknown
         if self._pause_open and (not hot_water_only or zone_unknown):
             self._room_in_pause = True
+        if self._burn_open and not self._step_hw_only:
+            self._burn_shared = True
         if (self._first_on_ts is None and view.lit and view.flame_on_ts is not None
                 and view.flame_on_ts <= now):
             # Joining a burn that was already under way.
@@ -476,10 +530,16 @@ class RunJudge:
             self._joined = view.flame_on_ts < self.started_ts
             self._burn_open = True
             self._burn_on_ts = view.flame_on_ts
+            # Its pipes before this step are not known to be hot water's.
+            self._burn_shared = self._joined or not self._step_hw_only
         for event in events:
             stop = self._take(event, pause_points)
             if stop is not None:
                 return self._stop(stop, now)
+        if (not view.stale and self._burn_open and self._burn_on_ts is not None
+                and view.return_c is not None and view.flow_c is not None
+                and now - max(self._burn_on_ts, self.started_ts) >= self._cfg.full_ignore_s):
+            self._lit_pipes = (view.return_c, view.flow_c)
         if self.room_buffer:
             # A buffer run is for a room's heat-up: once no zone has called
             # for the hold, its job is done (a cut-out among the events wins
@@ -527,6 +587,7 @@ class RunJudge:
 
     def _on_flame(self, event: BurnerEvent,
                   pause_points: Sequence[tuple[float, float]] | None) -> None:
+        new_burn = not self._burn_open or self._burn_on_ts is None
         if self._first_on_ts is None:
             self._first_on_ts = event.ts
             self._joined = event.ts < self.started_ts
@@ -540,10 +601,13 @@ class RunJudge:
                     and hot_water_only and event.pause_s is not None
                     and event.pause_s >= self._cfg.full_cycle_pause_s):
                 self._qualified = True
-        if not self._burn_open or self._burn_on_ts is None:
+        if new_burn:
             # A new burn (a flame read as the open burn carrying on, after a
             # restart, keeps its start).
             self._burn_on_ts = event.ts
+            self._burn_shared = event.ts < self.started_ts or not self._step_hw_only
+        elif not self._step_hw_only:
+            self._burn_shared = True
         self._burn_open = True
         self._pause_open = False
         return None
@@ -568,6 +632,9 @@ class RunJudge:
             self._burned_s += max(0.0, end - max(on, self.started_ts))
         self._burn_on_ts = None
         self._burn_open = False
+        self._last_out_return_c = event.peak_return_c
+        self._last_out_flow_c = event.peak_flow_c
+        self._last_out_shared = self._burn_shared
         self._awaiting_end = True
         self._cut_out_flagged = event.likely_cut_out
         if not self._first_out_seen:
@@ -687,7 +754,27 @@ class RunJudge:
     def _stop(self, reason: StopReason, now: float) -> StopReason:
         self._reason = reason
         self._stopped_ts = now
+        self._at_stop = self._pipes_at_stop(now)
         return reason
+
+    def _pipes_at_stop(self, now: float) -> tuple[float | None, float | None, bool | None]:
+        """The return and flow at this stop and whether a room shared that
+        burn (module docstring); (None, None, None) when there is no usable
+        reading.  Recorded only: the estimate does not read it."""
+        if now != self._last_ts:
+            return (None, None, None)
+        if self._burn_open:
+            if self._lit_pipes is None:
+                return (None, None, None)
+            ret, flow = self._lit_pipes
+            shared = self._burn_shared
+        else:
+            ret, flow = self._last_out_return_c, self._last_out_flow_c
+            shared = self._last_out_shared
+        ret, flow = _opt_finite(ret), _opt_finite(flow)
+        if ret is None and flow is None:
+            return (None, None, None)
+        return (ret, flow, shared)
 
     def summary(self) -> RunSummary:
         """The run so far, or as it ended."""
@@ -697,12 +784,14 @@ class RunJudge:
         store = None
         if reason is not None:
             store = self._fit_c if self._fit_c is not None else STORE_C_BY_REASON.get(reason)
+        ret, flow, shared = self._at_stop or (None, None, None)
         return RunSummary(
             kind=self.kind, started_ts=self.started_ts, stopped_ts=self._stopped_ts,
             stop_reason=reason, first_burn_s=first, heavy=self._heavy,
             stored_kwh=stored_kwh(first, self._cfg) if first is not None else None,
             store_estimate_c=store,
-            counts_as_reheat=reason in _REHEATS,
+            counts_as_reheat=reason in _REHEATS, full_cycle=self.full_cycle,
+            stop_return_c=ret, stop_flow_c=flow, stop_shared=shared,
         )
 
     # ------------------------------------------------------------------
@@ -723,6 +812,11 @@ class RunJudge:
             "fit_c": self._fit_c, "room_end_since": self._room_end_since,
             "burned_s": self._burned_s, "burn_on_ts": self._burn_on_ts,
             "limit_burned_s": self.limit_burned_s, "done_at_limit": self.done_at_limit,
+            "burn_shared": self._burn_shared, "last_out_return_c": self._last_out_return_c,
+            "last_out_flow_c": self._last_out_flow_c,
+            "last_out_shared": self._last_out_shared,
+            **({"stop_return_c": self._at_stop[0], "stop_flow_c": self._at_stop[1],
+                "stop_shared": self._at_stop[2]} if self._at_stop is not None else {}),
             "reason": self._reason.value if self._reason else None,
             "stopped_ts": self._stopped_ts, "last_ts": self._last_ts,
         }
@@ -774,6 +868,18 @@ class RunJudge:
                                      else _number(data.get("last_ts", judge.started_ts)))
         judge.limit_burned_s = _opt(data.get("limit_burned_s"))
         judge.done_at_limit = bool(data.get("done_at_limit", False))
+        # A save from before 2.28.10: the burns' sharing is not known (taken
+        # as shared), nor are their readings; a stop it already decided
+        # recorded none.
+        judge._burn_shared = data.get("burn_shared", True) is not False
+        judge._last_out_shared = data.get("last_out_shared", True) is not False
+        judge._last_out_return_c = _opt_finite(data.get("last_out_return_c"))
+        judge._last_out_flow_c = _opt_finite(data.get("last_out_flow_c"))
+        if "stop_return_c" in data or "stop_flow_c" in data:
+            shared = data.get("stop_shared")
+            judge._at_stop = (_opt_finite(data.get("stop_return_c")),
+                              _opt_finite(data.get("stop_flow_c")),
+                              shared if isinstance(shared, bool) else None)
         reason = data.get("reason")
         judge._reason = StopReason(reason) if reason else None
         judge._stopped_ts = _opt(data.get("stopped_ts"))
@@ -933,6 +1039,13 @@ def _number(value: object) -> float:
     if not _finite(value):
         raise ValueError(f"not a number: {value!r}")
     return float(value)  # type: ignore[arg-type]
+
+
+def _opt_finite(value: object) -> float | None:
+    """A finite number, else None (never raises)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
 
 
 def _opt(value: object) -> float | None:

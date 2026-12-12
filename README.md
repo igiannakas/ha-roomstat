@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.9-blue)
+![Version](https://img.shields.io/badge/version-2.28.10-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -625,8 +625,8 @@ return pipes to see what the burner does. It is one entry for the house:
 - **The boiler's flow setting** (**Configure → Stopping a run**, 64 °C by
   default): set it to what the boiler is set to. The stop rules read the
   flow against it and the boiler's cut-out is looked for 3.5 °C over it.
-  The cylinder cannot get hotter than the water the boiler sends it: below
-  about 64 °C the weekly full cycle cannot reach 60 °C.
+  The cylinder cannot get hotter than the water the boiler sends it: set
+  below 60 °C, the weekly full cycle cannot reach 60 °C.
 - **Away:** all runs go on, plus an arrival run when someone is due within 45
   minutes or is close and the last reheat is over 4 hours old (**Reduced**
   gives one run every 12 hours instead). **Vacation** (the water heater's
@@ -752,7 +752,10 @@ return pipes to see what the burner does. It is one entry for the house:
   fresh. Disabling or reloading it does not.
 - **There is no cylinder sensor.** The **Store estimate** is the temperature
   worked out at the last stop, less the standing loss; hot water used since
-  is not seen.
+  is not seen. The **Last reheat** sensor also records the return and flow
+  temperatures at each stop and whether a room shared the burn
+  (`stop_return_c`, `stop_flow_c`, `stop_shared`), to compare with
+  readings at the tap; the estimate does not use them.
 
 **Buttons and services:** **Now** and **Full cycle now** start a run at once
 (`roomstat.hot_water_run`, with `full_cycle: true` for the cycle); they are
@@ -813,8 +816,8 @@ and **Roomstat hot water** devices):
 - **Gas saving today** compares with three 75-minute Tado windows a day. It
   is an estimate, not a measurement: 0.83 kWh for each scheduled run (2.5
   kWh a day), with its range (`kwh_low`, `kwh_high`: 1 to 4 kWh a day) in
-  the attributes. The weekly full cycle claims nothing, and the saving is
-  never negative.
+  the attributes. The weekly full cycle claims nothing, whatever run it
+  started as, and the saving is never negative.
 
 ## Schedule
 

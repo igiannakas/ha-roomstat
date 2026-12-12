@@ -3319,7 +3319,56 @@ below come from the pipe recordings of 4-5 Dec 2026
     peak (19:41:13: the flow held within 0.6 °C of its peak for a minute,
     so no report came), against the design's 19-50 s. The **store estimate** is a
   loop-decay fit with tau 190 s of the return pipe, plus 1.5 °C: there is
-  no cylinder sensor, and hot water used since is not seen. **The return
+  no cylinder sensor, and hot water used since is not seen.
+  Without a fit the estimate is the fixed figure for the stop
+  (`STORE_C_BY_REASON`), which assumes the 64 °C flow setting and is not
+  scaled. **The pipes at each stop are recorded, not used** (2.28.10; owner,
+  12 Dec 2026 09:49: "Keep the table and we will get more readings today
+  to populate it with various temperatures during the day"): the judge
+  records the return and the flow at the stop and whether a room shared
+  that burn (`RunSummary.stop_return_c` / `stop_flow_c` / `stop_shared`,
+  `RunJudge._pipes_at_stop`), saved with the statistics' runs and shown on
+  the last reheat sensor (attributes that change only with the last
+  reheat; nothing on the water heater, no activity line, so every line is
+  byte for byte as before). **Which reading:** a stop in a lit burn (S1,
+  S2, a full cycle's limit or cap in a burn) the stopping step's, the burn
+  lit `full_ignore_s` (90 s) or more (the pipes mix before); a stop after a
+  burn ended (a cut-out, fast or from its ending; a cap between burns) the
+  run's last burn's at the flow's peak (`BurnerEvent.peak_return_c`, new:
+  the latest return report at or within `READING_PAIR_S` after the peak,
+  from a return history of its own, `_RETURN_KEEP_S` 1200 s; the flow is
+  `peak_flow_c`). Why the peak: it is the last reading of the steady burn;
+  after it the pump carries the last hot slug round and the return climbs
+  for 20-60 s (5 Dec: 61.1 at the 14:05:28 peak, 61.6 at 14:05:48, 55.6 by
+  14:14:25). **Shared** (`_burn_shared`): a watched zone called, or was not
+  known (`zones_unknown`), at a step of that burn while it was open, or the
+  run joined it under way or it lit before the switch-on. None when not
+  usable: a stale view, a burn still mixing (the burn before it says
+  nothing of now), a value that is not finite, a stop decided away from
+  the judge's own step (a restart past the timer, a buffer verdict taken
+  before the step's update). Saved with the judge (`burn_shared`,
+  `last_out_return_c`, `last_out_flow_c`, `last_out_shared`,
+  `stop_return_c`, `stop_flow_c`, `stop_shared`); a 2.28.9 save takes its
+  burns as shared and a stop it already decided recorded nothing; 2.28.9
+  reads a 2.28.10 save (extra keys; 165 controller saves of the recorded
+  day, none started fresh). Nothing in control reads it. **Why the
+  estimate stays on the table** (the owner's first decision, 09:22, was
+  the return + 0 as "the worst case"; checked before release): at a
+  hot-water-only stop the return is the coil's outlet, warmer than the
+  water the taps draw. 5 Dec 14:05:28 cut-out, tap 53.3 at 14:13: return
+  61.1 (+7.8; the table's 54, +0.7); the same run at S2, 14:05:00: 60.6
+  (+7.3; the table's 53, −0.3); the 10:45 window's last cut-out before the
+  tap of 59.65: 63.6 (+4.0; the fit of a full cycle there 60.25, +0.6). The
+  return is under the tap only where rooms share the burn (12 Dec: 57-59
+  against 61.8). On the replays the hot-water-only S1/S2 stops record
+  57.7-61.6 (table 53 and 55), shared ones 57.8-62.6. The owner's tap
+  readings across the day are to populate the table. The replays (2.28.9
+  against 2.28.10: the 4-5 Dec, 5 Dec evening, 6 Dec and 8 Dec fixtures,
+  anchors 07:00 and 06:30 and the old windows, all seven full-cycle
+  weekdays, with and without the recorded windows as outside heat, four
+  tick phases: 504) give the same commands, stop reasons, times, estimates
+  and lines. Not covered: the 11 Dec 23:30 tap of 55 (no recording); draws
+  since the stop. Tested in `tests/test_stop_pipes.py`. **The return
   under 54 °C is condensing**; the statistics split every burn by that and by
   load (room heating, hot water, both: from the zones' heating %).
 - **Reheats.** Anchors 07:00, 14:00 and 21:00. A run may start up to 60 min
@@ -3449,9 +3498,11 @@ below come from the pipe recordings of 4-5 Dec 2026
   be scaled honestly), and `STORE_C_BY_REASON` (display: what a stop leaves
   depends on the cylinder's own thermostat, 60-65 °C, as much as on the
   flow, so shifting it would be a guess). The texts that say 59-60 °C or
-  52-55 °C describe 64 °C and are not reworded. At a low setting the full
+  52-55 °C describe 64 °C and are not reworded. Set below 60 °C, the full
   cycle cannot reach 60 °C (the cylinder cannot exceed the flow): no rule,
-  the option's help text says so. Tested in `tests/test_full_cycle_limit.py`
+  the option's help text and the README say so (2.28.10; 2.28.9 said
+  "below about 64 °C", owner, 12 Dec 2026 09:23: "the warning should be at
+  60C not 64C"). Tested in `tests/test_full_cycle_limit.py`
   (a synthetic cut-out at the setting + 5 is one at 58 and 70; at 70 a peak
   of 69, over the old 67.5, is not; S2 at the setting; the gauge; the
   options through the real manager and a reload).
@@ -4349,8 +4400,9 @@ below come from the pipe recordings of 4-5 Dec 2026
   restore-state extra data): `roomstat.hot_water_state` (version 1: the
   mode, vacation, the controller's state (the run, the full cycle pending,
   the lockout, the last reheat and stops, `vacation_armed`) and the activity
-  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 3
-  since 2.28.5, `migrate_store`): the day's counters, long-term totals, the
+  log) and the statistics in `roomstat.boiler_stats` (version 1, minor 4
+  since 2.28.10, minor 3 since 2.28.5, `migrate_store`; 1.4: see "Saving
+  against the old Tado schedule"): the day's counters, long-term totals, the
   gas model's readings and calibration, the overlay events and the savings.
   Minor 3 (2.28.5) judges every saved overlay event again under 2.28.5's
   rules (`rejudge_saved`: from the saved burn records, kept 7 days, and
@@ -4570,7 +4622,29 @@ below come from the pipe recordings of 4-5 Dec 2026
     hygiene: it claims nothing). No run, day or week saving is negative:
     every run's is 0 or more, and a day's is floored at 0 when read (a day
     2.28.4 saved negative), so the card and the sensors never read a
-    negative amount (`TestTheFullCycle`).
+    negative amount (`TestTheFullCycle`). **Whatever kind of run it
+    started as** (2.28.10; owner's approval, 12 Dec 2026 09:22):
+    `run_saving` checked the run's kind, so a full cycle that started as an
+    anchor, early or join run earned the window (12 Dec 2026, the 06:15
+    join run, booked at `cap` by 2.28.8: 0.83 kWh). Now the run's own flag
+    (`RunSummary.full_cycle`, the judge's, saved with the statistics' runs)
+    makes it 0, low and high. A run saved before has none: `run_was_full_cycle`
+    takes one that ended at `full_cycle_done` / `full_cycle_cap` or lasted
+    more than the run cap + 5 min (`FULL_CYCLE_INFER_MIN_S`, 80 min) as a
+    full cycle (conservative: an ordinary run that only looks that long, a
+    restart past its timer ending it at the restart, loses its credit,
+    never gains one). The Store's 1.4 migration (`migrate_store`, minor 4)
+    re-bases every saved run with it and sums the days again on load, the
+    1.3 pattern (each run contained, `_rebase_run` returns one it cannot
+    read untouched, a day none of whose runs is kept keeps its figure;
+    tested on 2,000 random corruptions). Recommended over leaving the
+    stored figures: the pattern exists and is fuzz-tested, and the one
+    known wrong credit (12 Dec) is today's. Its price, as at 1.3: today's
+    `gas_saving_today` falls at the restart (12 Dec: by 0.83 kWh), which its
+    long-term statistic (`total_increasing`) reads as a meter reset, so
+    that one day's statistic is too high; nothing reads it. A downgrade to
+    2.28.9 reads a 1.4 Store (its migrate function passes a newer minor
+    through; `full_cycle` and the stop's pipes are extra keys).
     Derivation (analysis A2): Tado's 75-min windows cycled the cylinder to
     its thermostat three times a day, tails of 2.0-3.5 kWh of gas each (mean
     2.7, 19-22 starts a day); a later run must supply the heat a tail
@@ -5055,7 +5129,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.9; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.10; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 

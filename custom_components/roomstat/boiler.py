@@ -222,6 +222,12 @@ _HISTORY_WINDOWS = 3
 # The flow readings of one burn are kept for its peak; a flame that never
 # goes out must not grow them without limit.
 _BURN_KEEP = 2000
+# The return readings kept for the return at a burn's peak (2.28.10, the
+# store estimate's fallback): longer than the latest a flame-out is seen
+# after its peak (a slow sag in 0.6 °C steps a minute apart: up to about
+# 480 s, the 2.28.6 known limit), so the peak's reading is still held.
+# Kept apart from the slopes' history, which nothing here lengthens.
+_RETURN_KEEP_S = 1200.0
 
 
 class BurnerEventKind(StrEnum):
@@ -256,6 +262,10 @@ class BurnerEvent:
     flow's last fall and the time from the flame to it.  ``pause_s``: on
     flame_on, the time from the previous burn's peak to this flame (None
     for the first burn seen).
+    ``peak_return_c``: on flame_out, the return reported with the flow's
+    peak (the latest return report at or within ``READING_PAIR_S`` after it:
+    the same reading); None when the flame-out closes a gap in the pipes or
+    no return was held then (2.28.10; only the store estimate reads it).
     ``confirmed`` and ``start_return_c``: on flame_on, the climb was set
     aside by the relight guard and lit by the confirmation, up to about three
     minutes after it began (``ts`` is still its start); the return at that
@@ -276,6 +286,7 @@ class BurnerEvent:
     start_return_c: float | None = None
     flame_out_ts: float | None = None
     overtake_ts: float | None = None
+    peak_return_c: float | None = None
 
 
 @dataclass(frozen=True)
@@ -678,7 +689,15 @@ class BurnerObserver:
         self._overtake_ts = overtake_ts
         return BurnerEvent(ts=now, kind=BurnerEventKind.FLAME_OUT,
                            likely_cut_out=likely_cut_out, peak_flow_c=peak_c,
-                           burn_s=burn_s)
+                           burn_s=burn_s, peak_return_c=self._return_at(peak_ts))
+
+    def _return_at(self, ts: float) -> float | None:
+        """The return held at the reading of ``ts``: the latest usable
+        return report at or within ``READING_PAIR_S`` after it (a reading's
+        return comes milliseconds after its flow).  None when none is kept."""
+        returns = self._returns
+        i = bisect_right(returns, (ts + READING_PAIR_S, math.inf)) - 1
+        return returns[i][1] if i >= 0 else None
 
     def _burn_peak(self) -> tuple[float, float]:
         """The top of the flow's last fall: where the burn ended."""
@@ -762,11 +781,20 @@ class BurnerObserver:
         self._t: list[float] = []
         self._f: list[float] = []
         self._r: list[float] = []
+        # (ts, return) of the usable reports, a change each (the value holds
+        # until the next), for the return at a burn's peak (``_return_at``).
+        self._returns: list[tuple[float, float]] = []
 
     def _record(self, ts: float, flow: float, ret: float) -> None:
         self._t.append(ts)
         self._f.append(flow)
         self._r.append(ret)
+        returns = self._returns
+        if not returns or returns[-1][1] != ret:
+            returns.append((ts, ret))
+        keep = bisect_right(returns, (ts - _RETURN_KEEP_S, math.inf)) - 1
+        if keep > 0:
+            del returns[:keep]
         # Keep what the slopes, the trough search and the ending look back on,
         # and the one reading before it, which still holds at the cut-off.
         cutoff = ts - self._keep_s
