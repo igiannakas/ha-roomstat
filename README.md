@@ -1,7 +1,7 @@
 # Roomstat
 
 [![Tests](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml/badge.svg)](https://github.com/igiannakas/ha-roomstat/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-2.28.7-blue)
+![Version](https://img.shields.io/badge/version-2.28.8-blue)
 ![HA](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5)
 
 Roomstat heats each room to the temperature measured by a sensor in the room,
@@ -70,6 +70,12 @@ changes.
   delay runs. Less heat and off always go at once; the schedule, presence
   and windows wait only within those 15 seconds. **Heat** sent to a room
   that is already heating no longer ends an open window's frost protection.
+- **"Heating" means the valve is open.** The thermostat reports heating
+  (its `hvac_action`) only while the zone's heating power sensor reads above
+  0 %; without that sensor, what the valve itself reports; only with
+  neither, its setpoint over the valve's reading. A Tado valve often stays
+  shut on a small push over its reading, so the setpoint alone showed rooms
+  heating while the boiler was idle.
 - **You can override an open window.** A preset, Boost or temperature you
   pick while a window is open (from the card, a script or the thermostat)
   heats the room now, as if the window were shut, until the window closes;

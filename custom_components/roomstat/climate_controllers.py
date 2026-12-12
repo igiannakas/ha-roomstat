@@ -1186,6 +1186,66 @@ class TrvReading:
         return self.off or (self.scheduled and self.setpoint_c is None)
 
 
+# What the thermostat reports as its hvac_action (Home Assistant's HVACAction
+# values; the entity maps them).
+HVAC_ACTION_OFF = "off"
+HVAC_ACTION_HEATING = "heating"
+HVAC_ACTION_IDLE = "idle"
+
+# A setpoint this far over the valve's own reading counts as heating, when
+# nothing tells whether the valve is open (hvac_action_from's last rule).
+ASKING_MARGIN_C = 0.05
+
+
+def hvac_action_from(
+    *, switched_off: bool, heating_pct: Any, trv: TrvReading
+) -> str:
+    """The thermostat's ``hvac_action``: whether the valve is really open
+    (2.28.8), first from what is known best:
+
+    - Roomstat switched off: ``off``.
+    - The zone's heating power (the room's heating power sensor, the
+      coordinator's ``heating_power``, the reading the out-of-band monitor
+      and the lost-off check use; *heating_pct* None when no sensor is set
+      or its value is unusable, and anything not a finite number counts as
+      unusable): ``heating`` above 0 %, else ``idle``.  Above 0, not a
+      threshold such as the lost-off check's 20 %: this is "the zone calls
+      for heat", as the hot water side reads a room's zone
+      (``HotWaterManager._zone_reads``: ``power > 0``), and the Tado cloud
+      derives the zone's own ``hvac_action`` from the same figure.  A valve
+      pulsing at 5 % is open, and the boiler fires for it.
+    - The TRV in use says what it is doing (``TrvReading.heating``, its own
+      ``hvac_action``: HomeKit's from the valve, the Tado cloud's from the
+      zone's heating power): that.
+    - Nothing known about the valve: ``heating`` while its setpoint is over
+      its own reading (by more than ``ASKING_MARGIN_C``), else ``idle``,
+      the rule before 2.28.8.
+
+    The real valve state wins over the setpoint in every case: a valve
+    that is off, or back on its Tado schedule, reads by the same order.
+    Why: a Tado valve often stays shut on a small push over its reading
+    (see "The Tado needs strong signals"), so a setpoint over the reading
+    is the thermostat asking, not heating.  12 Dec 2026 03:14, living room
+    and second bedroom both on target in hold, each valve told 0.3-0.5 over
+    its reading, both zones at 0 % and the boiler idle: the dashboard read
+    "Heating · Living Room, Second Bedroom"."""
+    if switched_off:
+        return HVAC_ACTION_OFF
+    if (
+        isinstance(heating_pct, (int, float)) and not isinstance(heating_pct, bool)
+        and math.isfinite(heating_pct)
+    ):
+        return HVAC_ACTION_HEATING if heating_pct > 0 else HVAC_ACTION_IDLE
+    if trv.heating is not None:
+        return HVAC_ACTION_HEATING if trv.heating else HVAC_ACTION_IDLE
+    if (
+        trv.internal_c is not None and trv.setpoint_c is not None
+        and trv.setpoint_c > trv.internal_c + ASKING_MARGIN_C
+    ):
+        return HVAC_ACTION_HEATING
+    return HVAC_ACTION_IDLE
+
+
 # Readings outside this range are sensor faults (a reboot reporting 0 °C, an
 # error code), never a real room or radiator: they are treated as missing.
 _PLAUSIBLE_C = (-30.0, 60.0)

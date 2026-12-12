@@ -56,6 +56,7 @@ from .climate_controllers import (
     TrvReading,
     WindowAutomationController,
     choose_trv,
+    hvac_action_from,
     integral_record,
     is_maximum,
     normalize_restored_preset,
@@ -1441,16 +1442,14 @@ class RoomstatClimate(
 
     @property
     def hvac_action(self) -> HVACAction:
-        """Infer heating/idle from the Tado entity state."""
-        if self._hvac_mode == HVACMode.OFF:
-            return HVACAction.OFF
-
-        trv = self._active_trv()
-        if trv.internal_c is not None and trv.setpoint_c is not None:
-            if trv.setpoint_c > trv.internal_c + 0.05:
-                return HVACAction.HEATING
-
-        return HVACAction.IDLE
+        """Heating only while the valve is really open (2.28.8): the zone's
+        heating power, else what the TRV in use says, else its setpoint
+        over its reading (``hvac_action_from``)."""
+        return HVACAction(hvac_action_from(
+            switched_off=self._hvac_mode == HVACMode.OFF,
+            heating_pct=(self.coordinator.data or {}).get("heating_power"),
+            trv=self._active_trv(),
+        ))
 
     def _window_wait_attributes(self) -> dict[str, Any]:
         """The window wait's attributes (WINDOW_WAIT_ATTRIBUTES), all None

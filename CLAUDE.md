@@ -108,6 +108,30 @@ it into the HA modules.
   are deprecated in HA 2026.11 and stop working in 2027.11, so Roomstat
   needs HA 2026.11, `hacs.json`). Don't bring the old names back: the
   harness's ClimateEntity refuses them (`tests/test_climate_native.py`).
+  **`hvac_action` is heating only while the valve is really open** (2.28.8,
+  `climate_controllers.hvac_action_from`; owner, 12 Dec 2026): Roomstat
+  switched off → off; else the zone's heating power (the coordinator's
+  `heating_power`, the reading the out-of-band monitor and the lost-off
+  check use; None with no sensor set or an unusable value) above 0 % →
+  heating, 0 → idle; else the TRV in use's own `hvac_action`
+  (`TrvReading.heating`); only with neither, the old rule (setpoint over
+  the valve's reading by more than 0.05). Above 0, not the lost-off
+  check's 20 %: "the zone calls for heat" as the hot water side reads it
+  (`HotWaterManager._zone_reads`, `power > 0`) and as the card already
+  decides its heating badge (`heatPct > 0`, falling back to `hvac_action`).
+  Summer mode has no branch of its own (the valve's state decides, as
+  before). Evidence: 12 Dec 2026 03:14, living room and second bedroom both
+  on target in hold, each valve pushed 0.3–0.5 over its reading ("TRV 16.5
+  heating | Tado 17.0"), both zones at 0 %, the Tado zones' own
+  `hvac_action` idle, the boiler idle, and the dashboard's header (rooms
+  whose thermostat reports heating) read "Heating · Living Room, Second
+  Bedroom": a Tado valve stays shut on a small push (see "The Tado needs
+  strong signals"). Display only: nothing in Roomstat reads its own
+  thermostat's `hvac_action` (the regulation, auto-tune, preheat, the
+  out-of-band monitor and the hot water manager read the TRV and the
+  heating sensor directly). The heating % is polled (up to a poll late
+  after a command; see "Refresh after a command"). Tested in
+  `tests/test_hvac_action.py`.
 - `climate_regulation.py`: regulation cycle, rate limiting, TRV commands
   (`COMMAND_PACER`, `COMMAND_REFRESHER`), feeding the auto-tuner. At debug it logs one line per cycle with the
   whole decision (mode, setpoint, room and slope, the valve's reading and
@@ -4941,7 +4965,7 @@ ruff check .
 ## Versions and releases
 
 - Bump together: `manifest.json` → `"version"`, and the version badge in
-  `README.md` (2.28.7; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
+  `README.md` (2.28.8; the room card is 1.7.0, `CARD_VERSION`). The minimum Home Assistant version is `hacs.json` →
   `"homeassistant"` (2026.11.0 since 2.23.0) and the HA badge in `README.md`.
 - Release notes (GitHub release, English, Markdown):
 
